@@ -2,7 +2,7 @@
 # 纪律：绝不 exit / return，不强制覆写 webroot 的 SELinux 上下文，保障 WebUI 正常读取。
 
 _VER=$(grep '^version=' "$MODPATH/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v0.1.0}"
+_VER="${_VER:-v0.1.1}"
 
 ui_print "- RMG QSpeed ${_VER} (rmg_qspeed)"
 ui_print "- 0 轮询 mq+fq_codel + 安全 TCP sysctl 三件套 + Wi-Fi 可选 HTB 塑形"

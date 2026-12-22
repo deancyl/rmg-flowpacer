@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed v0.1.0 — 0 轮询 mq+fq_codel / Wi-Fi 可选 HTB / 安全 TCP sysctl
+# RMG QSpeed v0.1.1 — 0 轮询 mq+fq_codel / Wi-Fi 可选 HTB / 安全 TCP sysctl
 # 不触碰 /system /vendor /product、clsact BPF、tun0、swlan0、IMS PDN、mangle/nat/ip rule。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -11,7 +11,7 @@ case ":$PATH:" in
   *) [ -d /data/adb/ksu/bin ] && export PATH="$PATH:/data/adb/ksu/bin" ;;
 esac
 
-VER="v0.1.0"
+VER="v0.1.1"
 MODDIR="${0%/*}/.."
 case "$MODDIR" in
   */scripts/..) MODDIR="${MODDIR%/scripts/..}" ;;
@@ -531,7 +531,7 @@ case "$1" in
     [ -z "$ssid" ] && { echo "no_ssid"; exit 1; }
     r="$2"; [ "$r" -lt 5 ] && r=5; [ "$r" -gt 1000 ] && r=1000
     touch "$PROFILES"
-    awk -F'\t' -v s="$ssid" '$2 != s' "$PROFILES" > "$PROFILES.tmp" 2>/dev/null
+    SSID="$ssid" awk -F'\t' '$2 != ENVIRON["SSID"]' "$PROFILES" > "$PROFILES.tmp" 2>/dev/null
     printf '%s\t%s\n' "$r" "$ssid" >> "$PROFILES.tmp"
     mv -f "$PROFILES.tmp" "$PROFILES"
     log_ev "已保存 Wi-Fi 配置: $ssid -> ${r}Mbit"
@@ -542,7 +542,7 @@ case "$1" in
     ssid="$(get_cur_ssid)"
     [ -z "$ssid" ] && { echo "no_ssid"; exit 1; }
     if [ -r "$PROFILES" ]; then
-      awk -F'\t' -v s="$ssid" '$2 != s' "$PROFILES" > "$PROFILES.tmp" 2>/dev/null
+      SSID="$ssid" awk -F'\t' '$2 != ENVIRON["SSID"]' "$PROFILES" > "$PROFILES.tmp" 2>/dev/null
       mv -f "$PROFILES.tmp" "$PROFILES"
     fi
     log_ev "已删除 Wi-Fi 配置: $ssid"

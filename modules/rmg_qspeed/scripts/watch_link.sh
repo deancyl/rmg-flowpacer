@@ -59,13 +59,17 @@ while [ "$retry" -lt 3 ]; do
     [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] && cleanup
     case "$line" in
       *" wlan0:"*|*" rmnet_data"*)
-        # 仅在网卡出现 UP/DOWN/LOWER_UP 等状态变化时响应，忽略无关噪声
-        now=$(date +%s 2>/dev/null || echo 0)
-        if [ $(( now - last_sync )) -ge 5 ]; then
-          sleep 2
-          last_sync=$(date +%s 2>/dev/null || echo 0)
-          /system/bin/sh "$MODDIR/scripts/qspeed.sh" sync >/dev/null 2>&1
-        fi
+        # 仅在网卡出现 UP/DOWN/UNKNOWN/NO-CARRIER/LOWER_UP 或 Deleted 等真实状态变化时响应
+        case "$line" in
+          *"state UP"*|*"state DOWN"*|*"state UNKNOWN"*|*"NO-CARRIER"*|*"LOWER_UP"*|*"Deleted "*)
+            now=$(date +%s 2>/dev/null || echo 0)
+            if [ $(( now - last_sync )) -ge 5 ]; then
+              sleep 2
+              last_sync=$(date +%s 2>/dev/null || echo 0)
+              /system/bin/sh "$MODDIR/scripts/qspeed.sh" sync >/dev/null 2>&1
+            fi
+            ;;
+        esac
         ;;
     esac
   done < "$FIFO"
