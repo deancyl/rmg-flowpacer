@@ -1,0 +1,6 @@
+id=rmg_qspeed
+name=RMG QSpeed (Zero-Poll mq+fq_codel & Wi-Fi HTB)
+version=v0.1.0
+versionCode=1
+author=Deancyl
+description=RMG QSpeed v0.1.0：0 轮询网络事件感知（ip monitor link），保留高通原生 mq 多队列并挂载 fq_codel + 安全 TCP sysctl 三件套，保护热点 clsact 与 IMS PDN；支持 Wi-Fi 可选手动/按 SSID HTB 限速塑形与一键无损回滚。

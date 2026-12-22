@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>RMG QSpeed</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box;margin:0;padding:0}
+body{background:#121417;color:#d7dce2;font:14px/1.5 -apple-system,sans-serif;padding:12px}
+.hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #232931}
+h1{font-size:15px;color:#fff}.ver{font-size:12px;color:#7d8792}
+.card{background:#1a1e24;border:1px solid #28303b;border-radius:8px;padding:9px 11px;margin-bottom:9px}
+.card-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px}
+.card h2{font-size:12px;color:#8b99a8}
+.row{display:flex;justify-content:space-between;align-items:center;padding:3px 0;gap:8px}
+.row span{color:#9aa7b5;font-size:13px}
+.badge{padding:2px 7px;border-radius:4px;font-size:11.5px;font-weight:600;white-space:nowrap}
+.b-ok{background:#153722;color:#4ade80}.b-warn{background:#3b2a12;color:#fbbf24}
+.b-info{background:#172a3f;color:#60a5fa}.b-mut{background:#232a34;color:#94a3b8}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:9px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:7px}
+button{background:#222a35;color:#e2e8f0;border:1px solid #334050;border-radius:6px;padding:8px 6px;font-size:13px;cursor:pointer}
+button:active{background:#2d3748}button:disabled{opacity:.4;cursor:not-allowed}
+.btn-ac{border-color:#1e4976;color:#7dd3fc}
+.btn-fix{background:#143826;border-color:#1f6f47;color:#6ee7b7;font-weight:600}
+.btn-warn{border-color:#854d0e;color:#fde68a}
+.btn-sm{padding:4px 9px;font-size:11.5px}
+.bar{display:flex;gap:6px;margin-top:6px;align-items:center}
+.bar input{flex:1;min-width:0;background:#12161b;border:1px solid #334050;border-radius:6px;padding:6px 9px;color:#e2e8f0;font-size:12.5px}
+.sel{background:#172a3f!important;border-color:#38bdf8!important;color:#bae6fd!important}
+.d-desc{font-size:11px;color:#7e8d9e;margin-top:4px;line-height:1.4}
+details.card summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#8b99a8;font-weight:600}
+details.card summary::-webkit-details-marker{display:none}
+.log{background:#15181c;border:1px solid #252c36;border-radius:6px;padding:7px;font:11px/1.35 monospace;color:#94a3b8;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow-y:auto}
+.tip{color:#64748b;font-size:11px;text-align:center}
+</style>
+</head>
+<body>
+<div class="hdr"><h1>RMG QSpeed</h1><span class="ver" id="ui_ver">v0.1.0</span></div>
+
+<div class="card">
+  <div class="card-hdr"><h2>实时运行状态</h2><span id="w_tag"><span class="badge b-mut">读取中…</span></span></div>
+  <div class="row"><span>运行模式</span><b id="m_mode"><span class="badge b-mut">--</span></b></div>
+  <div class="row"><span>TCP sysctl 三件套</span><b id="m_sys"><span class="badge b-mut">--</span></b></div>
+  <div class="row"><span>Wi-Fi (wlan0)</span><b id="m_wlan"><span class="badge b-mut">--</span></b></div>
+  <div class="row"><span>蜂窝 (rmnet_data*)</span><b id="m_cell"><span class="badge b-mut">--</span></b></div>
+  <div class="row"><span>当前 SSID</span><b id="m_ssid"><span class="badge b-mut">--</span></b></div>
+</div>
+
+<div class="card">
+  <div class="card-hdr"><h2>Wi-Fi 塑形策略 (仅 wlan0)</h2><span class="ver" id="wm_tag">--</span></div>
+  <div class="grid3">
+    <button id="wm_fqc" onclick="setWMode('fqc')">fq_codel</button>
+    <button id="wm_auto" onclick="setWMode('auto_htb')">按SSID限速</button>
+    <button id="wm_htb" onclick="setWMode('htb')">全局HTB</button>
+  </div>
+  <div class="bar">
+    <input id="rate_in" type="number" min="5" max="1000" placeholder="上行限速 Mbps (5-1000)">
+    <button id="b_rate" class="btn-ac btn-sm" onclick="saveRate()">设默认</button>
+    <button id="b_ssid" class="btn-fix btn-sm" onclick="saveSsid()">存当前SSID</button>
+    <button id="b_dssid" class="btn-warn btn-sm" onclick="delSsid()">删</button>
+  </div>
+  <div class="d-desc" id="prof_list">说明：蜂窝始终只挂 fq_codel 不限速；Wi-Fi 仅在选“按SSID限速”或“全局HTB”时压速换取满载低延迟。</div>
+</div>
+
+<div class="grid">
+  <button id="b_mode" onclick="toggleMode()">切换运行/观测</button>
+  <button id="b_sync" class="btn-fix" onclick="runAct('start','已同步并确保监听在线')">立即同步</button>
+  <button id="b_rest" class="btn-warn" onclick="runAct('restore','已回滚原生队列与 sysctl')">回滚原生 (停用)</button>
+  <button id="b_ref" class="btn-ac" onclick="refresh()">刷新状态</button>
+</div>
+
+<details id="log_det" class="card" ontoggle="if(this.open&&!logLoaded)loadLogs()">
+  <summary><span>事件与丢包观测日志 (按需加载)</span><button id="b_log" class="btn-ac btn-sm" onclick="event.stopPropagation();loadLogs()">刷新</button></summary>
+  <div id="panel_log" class="log" style="margin-top:7px">展开查看网络切换事件与各接口 dropped 计数记录…</div>
+</details>
+
+<div class="card">
+  <div class="card-hdr"><h2>控制台输出</h2></div>
+  <div id="log_out" class="log">正在连接 KernelSU Bridge…</div>
+</div>
+
+<div class="tip">0 轮询 ip monitor link · 保留高通 mq 多队列 · 保护热点 clsact 与 IMS PDN</div>
+
+<script>
+var SC='/system/bin/sh /data/adb/modules/rmg_qspeed/scripts/qspeed.sh ';
+var cur=null,busy=false,logLoaded=false;
+var BTNS=['wm_fqc','wm_auto','wm_htb','b_rate','b_ssid','b_dssid','b_mode','b_sync','b_rest','b_ref','b_log'];
+function $(i){return document.getElementById(i);}
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function log(m){$('log_out').textContent='['+new Date().toLocaleTimeString()+'] '+m;}
+function setB(d){busy=d;for(var i=0;i<BTNS.length;i++){var e=$(BTNS[i]);if(e)e.disabled=d;}}
+function execCmd(c,cb,ms){
+  var done=false,t=null;
+  function f(r,o,e){if(done)return;done=true;if(t)clearTimeout(t);cb(r||0,o||'',e||'');}
+  if(typeof ksu==='undefined'||!ksu.exec){f(-1,'','ksu unavailable');return;}
+  var n='_q'+Date.now()+'_'+Math.floor(Math.random()*1e5);
+  window[n]=function(r,o,e){try{delete window[n];}catch(x){}f(r||0,o||'',e||'');};
+  t=setTimeout(function(){try{delete window[n];}catch(x){}f(-2,'','Bridge 超时');},ms||15000);
+  try{ksu.exec(c,'{}',n);}catch(e){if(done)return;try{delete window[n];}catch(x){}try{f(0,ksu.exec(c)||'','');}catch(x){f(-1,'',String(x));}}
+}
+function badge(txt,cls){return '<span class="badge '+cls+'">'+esc(txt)+'</span>';}
+function fmtIf(x){
+  if(!x)return badge('无','b-mut');
+  var cls=x.fqc>0?'b-ok':(String(x.qdisc).indexOf('htb')>=0?'b-info':'b-mut');
+  return badge(x.dev+' '+x.qdisc+' fqc:'+x.fqc+' drop:'+x.dropped+' cls:'+x.clsact,cls);
+}
+function render(s){
+  cur=s;
+  $('ui_ver').textContent=s.ver||'v0.1.0';
+  $('w_tag').innerHTML=s.watch_pid>0?badge('感知在线 PID '+s.watch_pid,'b-ok'):badge('感知未启动','b-warn');
+  $('m_mode').innerHTML=s.mode==='auto'?badge('自动塑形 (auto)','b-ok'):badge('只读观测 (observe)','b-warn');
+  var sy=s.sysctl||{};
+  var syOk=(sy.ssai===0&&sy.lowat===32768&&sy.mtup===1);
+  $('m_sys').innerHTML=badge(sy.ssai+' / '+sy.lowat+' / '+sy.mtup,syOk?'b-ok':'b-mut');
+  $('m_wlan').innerHTML=fmtIf(s.wlan0);
+  var ch='';
+  if(s.cell&&s.cell.length){for(var i=0;i<s.cell.length;i++)ch+=(i?' ':'')+fmtIf(s.cell[i]);}
+  else ch=badge('离线/待机','b-mut');
+  $('m_cell').innerHTML=ch;
+  $('m_ssid').innerHTML=s.ssid?badge(s.ssid+(s.ssid_rate?' ('+s.ssid_rate+'M)':''),s.ssid_rate?'b-info':'b-mut'):badge('未连接','b-mut');
+  $('wm_tag').textContent=s.wifi_mode+' · 默认 '+s.wifi_rate+'M';
+  $('wm_fqc').className=s.wifi_mode==='fqc'?'sel':'';
+  $('wm_auto').className=s.wifi_mode==='auto_htb'?'sel':'';
+  $('wm_htb').className=s.wifi_mode==='htb'?'sel':'';
+  if(!$('rate_in').value)$('rate_in').value=s.wifi_rate||80;
+  var ps=s.profiles||[];
+  if(ps.length){
+    var arr=[];for(var j=0;j<ps.length;j++)arr.push(ps[j].ssid+': '+ps[j].rate+'M');
+    $('prof_list').textContent='已保存 SSID 配置：'+arr.join(' | ');
+  }else{
+    $('prof_list').textContent='暂无保存的 SSID 限速配置。蜂窝始终只挂 fq_codel 不限速。';
+  }
+}
+function refresh(){
+  setB(true);
+  execCmd(SC+'status',function(r,o,e){
+    setB(false);
+    if(r!==0){log('读取失败: '+e);return;}
+    try{var lines=o.trim().split('\n');render(JSON.parse(lines[lines.length-1]));log('状态已刷新');}
+    catch(x){log('解析失败: '+x+'\n'+o);}
+  });
+}
+function runAct(arg,msg){
+  setB(true);
+  execCmd(SC+arg,function(r,o,e){
+    setB(false);
+    log(r===0?msg:'执行失败('+r+'): '+(o||e));
+    refresh();
+  },25000);
+}
+function toggleMode(){if(!cur)return;var nx=cur.mode==='auto'?'observe':'auto';runAct('set_mode '+nx,'模式已切换为 '+nx);}
+function setWMode(m){runAct('set_wifi_mode '+m,'Wi-Fi 策略已切换为 '+m);}
+function saveRate(){var v=parseInt($('rate_in').value,10);if(!v||v<5||v>1000){log('请输入 5-1000 的整数');return;}runAct('set_wifi_rate '+v,'默认 HTB 限速已设为 '+v+'Mbps');}
+function saveSsid(){var v=parseInt($('rate_in').value,10);if(!v||v<5||v>1000){log('请输入 5-1000 的整数');return;}runAct('save_ssid_profile '+v,'已为当前 SSID 保存限速 '+v+'Mbps');}
+function delSsid(){runAct('del_ssid_profile','已删除当前 SSID 配置');}
+function loadLogs(){
+  logLoaded=true;$('panel_log').textContent='加载中…';
+  execCmd(SC+'logs',function(r,o,e){$('panel_log').textContent=r===0?o:('读取失败: '+(e||o));});
+}
+refresh();
+</script>
+</body>
+</html>
