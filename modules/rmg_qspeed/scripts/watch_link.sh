@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed — 0 轮询 netlink 监听守护 (ip -o monitor link)
+# RMG QSpeed v0.2.0 — 0 轮询 netlink 监听守护 (ip -o monitor link)
 # 平时阻塞睡在 FIFO 上，CPU 占用接近 0，不定时唤醒手机。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -23,7 +23,6 @@ FIFO="$RUN/link.fifo"
 IP_BIN="/system/bin/ip"; [ -x "$IP_BIN" ] || IP_BIN="ip"
 mkdir -p "$RUN" 2>/dev/null
 
-# 单例自检
 if [ -r "$RUN/watch.pid" ]; then
   read -r _old < "$RUN/watch.pid" 2>/dev/null
   case "$_old" in ''|*[!0-9]*) ;; *)
@@ -59,7 +58,6 @@ while [ "$retry" -lt 3 ]; do
     [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] && cleanup
     case "$line" in
       *" wlan0:"*|*" rmnet_data"*)
-        # 仅在网卡出现 UP/DOWN/UNKNOWN/NO-CARRIER/LOWER_UP 或 Deleted 等真实状态变化时响应
         case "$line" in
           *"state UP"*|*"state DOWN"*|*"state UNKNOWN"*|*"NO-CARRIER"*|*"LOWER_UP"*|*"Deleted "*)
             now=$(date +%s 2>/dev/null || echo 0)

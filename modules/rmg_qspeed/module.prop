@@ -1,6 +1,6 @@
 id=rmg_qspeed
-name=RMG QSpeed (Zero-Poll mq+fq_codel & Wi-Fi HTB)
-version=v0.1.1
-versionCode=2
+name=RMG QSpeed (HTB+FQ Hybrid Shaper)
+version=v0.2.0
+versionCode=3
 author=Deancyl
-description=RMG QSpeed v0.1.1：0 轮询网络事件感知（ip monitor link），保留高通原生 mq 多队列并挂载 fq_codel + 安全 TCP sysctl 三件套，保护热点 clsact 与 IMS PDN；支持 Wi-Fi 可选手动/按 SSID HTB 限速塑形与一键无损回滚。
+description=RMG QSpeed v0.2.0：事件驱动 HTB+FQ 上行塑形底座（按 BSSID+频段记忆档案，零 fq_codel 丢包 / 零 sysctl 改动）+ 默认关闭的加固被动自适应实验开关；保护 clsact 与 IMS PDN。

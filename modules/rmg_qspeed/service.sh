@@ -16,8 +16,8 @@ MODDIR="${0%/*}"
 RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
-# 清理可能残留的旧监听器（严格校验 cmdline）
-/system/bin/sh "$MODDIR/scripts/qspeed.sh" stop_watcher >/dev/null 2>&1
+# 清理可能残留的旧守护进程（严格校验 cmdline）
+/system/bin/sh "$MODDIR/scripts/qspeed.sh" stop_daemons >/dev/null 2>&1
 
 # 立即同步一次并启动 0 轮询 netlink 监听
 /system/bin/sh "$MODDIR/scripts/qspeed.sh" start >/dev/null 2>&1

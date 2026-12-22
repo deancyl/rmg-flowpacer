@@ -2,10 +2,11 @@
 # 纪律：绝不 exit / return，不强制覆写 webroot 的 SELinux 上下文，保障 WebUI 正常读取。
 
 _VER=$(grep '^version=' "$MODPATH/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v0.1.1}"
+_VER="${_VER:-v0.2.0}"
 
 ui_print "- RMG QSpeed ${_VER} (rmg_qspeed)"
-ui_print "- 0 轮询 mq+fq_codel + 安全 TCP sysctl 三件套 + Wi-Fi 可选 HTB 塑形"
+ui_print "- 实测总冠军 HTB+FQ 塑形内核 (无 CoDel 丢包 / 无 sysctl 改动)"
+ui_print "- 混合策略: 按需点测档案 + 零偷跑流量被动自适应"
 ui_print "- 保护热点 clsact BPF、tun0 与 IMS PDN，不触碰 mangle/nat/ip rule"
 ui_print "- 设备: $(getprop ro.product.model) / Android $(getprop ro.build.version.release)"
 
@@ -26,12 +27,12 @@ fi
 mkdir -p "$MODPATH/run" 2>/dev/null
 chmod 0755 "$MODPATH/run" 2>/dev/null
 
-# 升级迁移：保留用户配置、备份与观测日志，不迁移 PID/FIFO/锁
+# 升级迁移：保留用户配置与观测记录，不迁移旧 PID/FIFO/锁
 _OLD_RUN="/data/adb/modules/rmg_qspeed/run"
 _NEW_RUN="$MODPATH/run"
 if [ -d "$_OLD_RUN" ]; then
-  ui_print "- 升级迁移: 保留用户配置与观测记录"
-  for _f in mode wifi_mode wifi_up_mbit wifi_profiles.conf sysctl.orig events.log baseline_stats.txt; do
+  ui_print "- 升级迁移: 保留用户配置与日志"
+  for _f in mode adaptive cell_rate wifi_profiles.conf events.log; do
     if [ -f "$_OLD_RUN/$_f" ]; then
       cp -a "$_OLD_RUN/$_f" "$_NEW_RUN/$_f" 2>/dev/null \
         && ui_print "  已迁移: $_f"
@@ -43,4 +44,4 @@ export MODULE_HOT_INSTALL_REQUEST=true
 export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
 
 ui_print "- 安装就绪 (支持 KernelSU 原生热安装)"
-ui_print "- 卡片【执行】按钮: 状态体检与立即同步 | 【打开】按钮: WebUI 控制台"
+ui_print "- 卡片【执行】按钮: 状态体检与同步 | 【打开】按钮: WebUI 控制台"

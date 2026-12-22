@@ -16,10 +16,10 @@ RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
 _VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v0.1.1}"
+_VER="${_VER:-v0.2.0}"
 
 echo "=========================================="
-echo "  RMG QSpeed ${_VER} 状态体检与同步"
+echo "  RMG QSpeed ${_VER} (HTB+FQ) 体检与同步"
 echo "=========================================="
 echo ""
 
@@ -34,14 +34,14 @@ fi
 /system/bin/sh "$MODDIR/scripts/qspeed.sh" report
 
 echo ""
-echo "[最近事件 (最新 5 条)]:"
+echo "[最近事件 (最新 6 条)]:"
 if [ -s "$RUN/events.log" ]; then
-  tail -n 5 "$RUN/events.log" | sed 's/^/  /'
+  tail -n 6 "$RUN/events.log" | sed 's/^/  /'
 else
   echo "  (暂无事件)"
 fi
 
 echo ""
 echo "=========================================="
-echo "如需切换模式或配置 Wi-Fi HTB 限速，请点击【打开】进入 WebUI"
+echo "如需测速校准、配置 SSID 档位或开关被动自适应，请点击【打开】进入 WebUI"
 exit 0
