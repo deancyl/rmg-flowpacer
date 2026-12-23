@@ -1,6 +1,6 @@
 id=rmg_qspeed
 name=RMG QSpeed (HTB+FQ Hybrid Shaper)
-version=v0.2.1
-versionCode=4
+version=v0.3.0
+versionCode=5
 author=Deancyl
-description=RMG QSpeed v0.2.1：事件驱动 HTB+FQ 上行塑形底座（按 BSSID+频段记忆档案，零 fq_codel 丢包 / 零 sysctl 改动）+ 零功耗优化效果审计日志 + 修复息屏误判与会话脱离的自适应实验开关。
+description=RMG QSpeed v0.3.0：双类 HTB+u32 纯协议优先级+FQ 上行塑形（ICMP/DNS/纯TCP ACK/SYN 抢先，零 mangle / 零 sysctl 改动）+ 零功耗 hi_pkt 审计 + 双并发 Wi-Fi 测速校准。

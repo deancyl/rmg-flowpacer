@@ -67,30 +67,49 @@ tc_qdisc_stats() {
     END { if (!found) print "0 0 0 0" }'
 }
 
-# 累计审计计数：ok flat revert expand sessions
+# 累计审计计数：ok flat revert expand sessions hi_total（向后兼容旧 5 列格式）
 audit_read_stats() {
-  A_OK=0; A_FLAT=0; A_REV=0; A_EXP=0; A_SESS=0
+  A_OK=0; A_FLAT=0; A_REV=0; A_EXP=0; A_SESS=0; A_HI=0
   if [ -r "$AUDIT_STATS" ]; then
-    read -r A_OK A_FLAT A_REV A_EXP A_SESS < "$AUDIT_STATS" 2>/dev/null
+    read -r A_OK A_FLAT A_REV A_EXP A_SESS A_HI < "$AUDIT_STATS" 2>/dev/null
   fi
   case "$A_OK" in ''|*[!0-9]*) A_OK=0 ;; esac
   case "$A_FLAT" in ''|*[!0-9]*) A_FLAT=0 ;; esac
   case "$A_REV" in ''|*[!0-9]*) A_REV=0 ;; esac
   case "$A_EXP" in ''|*[!0-9]*) A_EXP=0 ;; esac
   case "$A_SESS" in ''|*[!0-9]*) A_SESS=0 ;; esac
+  case "$A_HI" in ''|*[!0-9]*) A_HI=0 ;; esac
 }
 
 audit_bump() {
-  local k="$1"
+  local k="$1" add="${2:-1}"
+  case "$add" in ''|*[!0-9]*) add=1 ;; esac
   audit_read_stats
   case "$k" in
-    ok) A_OK=$(( A_OK + 1 )) ;;
-    flat) A_FLAT=$(( A_FLAT + 1 )) ;;
-    revert) A_REV=$(( A_REV + 1 )) ;;
-    expand) A_EXP=$(( A_EXP + 1 )) ;;
-    sessions) A_SESS=$(( A_SESS + 1 )) ;;
+    ok) A_OK=$(( A_OK + add )) ;;
+    flat) A_FLAT=$(( A_FLAT + add )) ;;
+    revert) A_REV=$(( A_REV + add )) ;;
+    expand) A_EXP=$(( A_EXP + add )) ;;
+    sessions) A_SESS=$(( A_SESS + add )) ;;
+    hi) A_HI=$(( A_HI + add )) ;;
   esac
-  printf '%s %s %s %s %s\n' "$A_OK" "$A_FLAT" "$A_REV" "$A_EXP" "$A_SESS" > "$AUDIT_STATS" 2>/dev/null
+  printf '%s %s %s %s %s %s\n' "$A_OK" "$A_FLAT" "$A_REV" "$A_EXP" "$A_SESS" "$A_HI" > "$AUDIT_STATS" 2>/dev/null
+}
+
+# 单次读取双类 HTB 子桶统计：输出 "hi_bytes hi_pkt hi_drop lo_bytes lo_pkt lo_drop"
+tc_htb_class_stats() {
+  $TC_BIN -s class show dev "$1" 2>/dev/null | awk '
+    $1=="class" && $2=="htb" {
+      cur=$3; next
+    }
+    (cur=="1:10" || cur=="1:20") && $1=="Sent" {
+      b=$2+0; p=$4+0; d=0;
+      for (i=1; i<=NF; i++) if ($i=="(dropped" && i+1<=NF) { d=$(i+1); sub(/,/,"",d); d=d+0; break }
+      if (cur=="1:10") { hb=b; hp=p; hd=d }
+      else { lb=b; lp=p; ld=d }
+      cur=""
+    }
+    END { print hb+0, hp+0, hd+0, lb+0, lp+0, ld+0 }'
 }
 
 # 单调时钟秒（源自 /proc/uptime，不受 NTP 校时或墙钟跳变影响）
@@ -172,8 +191,47 @@ qdisc_root_line() {
   $TC_BIN qdisc show dev "$1" 2>/dev/null | head -n 1
 }
 
+# 精确匹配双类父桶 1:1 速率；仅在旧单类过渡态无 1:1 时回退 1:10
 cur_htb_rate() {
-  $TC_BIN class show dev "$1" 2>/dev/null | sed -n 's/.*rate \([0-9]*\)Mbit.*/\1/p' | head -n 1
+  $TC_BIN class show dev "$1" 2>/dev/null | awk '
+    $1=="class" && $2=="htb" && $3=="1:1" {
+      for (i=1; i<=NF; i++) if ($i=="rate") { sub(/Mbit.*/,"",$(i+1)); print $(i+1)+0; found=1; exit }
+    }
+    $1=="class" && $2=="htb" && $3=="1:10" && !fb {
+      for (i=1; i<=NF; i++) if ($i=="rate") { sub(/Mbit.*/,"",$(i+1)); fb=$(i+1)+0; break }
+    }
+    END { if (!found && fb>0) print fb }'
+}
+
+# 判定接口是否已挂载双类 HTB 父桶 1:1
+has_dual_htb() {
+  $TC_BIN class show dev "$1" 2>/dev/null | awk '$1=="class" && $2=="htb" && $3=="1:1" {ok=1; exit} END{exit (ok?0:1)}'
+}
+
+# 双类子桶保证带宽切分：1:10 高优 25%（下限 2M），1:20 默认 75%，两者均共享 1:1 总上限
+htb_split_rates() {
+  local rate="$1"
+  HTB_HI=$(( rate / 4 ))
+  [ "$HTB_HI" -lt 2 ] && HTB_HI=2
+  HTB_LO=$(( rate - HTB_HI ))
+  [ "$HTB_LO" -lt 2 ] && HTB_LO=2
+}
+
+# 纯协议 u32 高优分类规则（零 iptables mangle / 零 App 白名单；单条失败仅告警跳过不阻断）
+_apply_u32_filters() {
+  local d="$1" fail=0
+  $TC_BIN filter add dev "$d" parent 1: protocol ip prio 1 u32 match ip protocol 1 0xff flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ip prio 1 u32 match ip protocol 17 0xff match ip dport 53 0xffff flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ip prio 2 u32 match ip protocol 6 0xff match u8 0x05 0x0f at 0 match u16 0x0000 0xffc0 at 2 flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ip prio 2 u32 match ip protocol 6 0xff match u8 0x05 0x0f at 0 match u8 0x02 0x02 at 33 flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ip prio 2 u32 match ip protocol 6 0xff match u8 0x05 0x0f at 0 match u8 0x01 0x01 at 33 flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ip prio 2 u32 match ip protocol 6 0xff match u8 0x05 0x0f at 0 match u8 0x04 0x04 at 33 flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ipv6 prio 3 u32 match ip6 protocol 58 0xff flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ipv6 prio 3 u32 match ip6 protocol 17 0xff match ip6 dport 53 0xffff flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  $TC_BIN filter add dev "$d" parent 1: protocol ipv6 prio 4 u32 match ip6 protocol 6 0xff match u16 0x0000 0xffc0 at 4 flowid 1:10 2>/dev/null || fail=$(( fail + 1 ))
+  U32_FAIL="$fail"
+  [ "$fail" -gt 0 ] && log_audit "WARN u32_fail $d count=$fail"
+  return 0
 }
 
 clsact_count() {
@@ -196,56 +254,81 @@ htb_params_for_rate() {
 }
 
 apply_htb_fq() {
-  local d="$1" rate="$2" src="${3:-manual}" cur_r="" cls0=0 cls1=0 root0=""
+  local d="$1" rate="$2" src="${3:-manual}" cur_r="" cls0=0 cls1=0 root0="" ok_chg=0 ufail_tag=""
   [ -d "/sys/class/net/$d/queues" ] || return 1
   case "$rate" in ''|*[!0-9]*) return 1 ;; esac
   [ "$rate" -lt 5 ] && rate=5
   [ "$rate" -gt 500 ] && rate=500
   htb_params_for_rate "$rate"
+  htb_split_rates "$rate"
 
   root0="$(qdisc_root_line "$d")"
   case "$root0" in
     *"htb 1: root"*)
-      cur_r="$(cur_htb_rate "$d")"
-      [ "$cur_r" = "$rate" ] && return 0
-      if $TC_BIN class change dev "$d" parent 1: classid 1:10 htb rate "${rate}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" 2>/dev/null; then
-        log_ev "已调整 $d HTB+FQ: ${cur_r:-?}M->${rate}M (${src})"
-        return 0
+      if has_dual_htb "$d"; then
+        cur_r="$(cur_htb_rate "$d")"
+        [ "$cur_r" = "$rate" ] && return 0
+        # 无断流动态调速：扩容先父后子，缩容先子后父，防止子桶瞬时高于父桶 ceil
+        if [ "${cur_r:-0}" -lt "$rate" ]; then
+          $TC_BIN class change dev "$d" parent 1: classid 1:1 htb rate "${rate}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" 2>/dev/null \
+            && $TC_BIN class change dev "$d" parent 1:1 classid 1:10 htb rate "${HTB_HI}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" prio 1 2>/dev/null \
+            && $TC_BIN class change dev "$d" parent 1:1 classid 1:20 htb rate "${HTB_LO}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" prio 2 2>/dev/null \
+            && ok_chg=1
+        else
+          $TC_BIN class change dev "$d" parent 1:1 classid 1:10 htb rate "${HTB_HI}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" prio 1 2>/dev/null \
+            && $TC_BIN class change dev "$d" parent 1:1 classid 1:20 htb rate "${HTB_LO}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" prio 2 2>/dev/null \
+            && $TC_BIN class change dev "$d" parent 1: classid 1:1 htb rate "${rate}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" 2>/dev/null \
+            && ok_chg=1
+        fi
+        if [ "$ok_chg" = "1" ]; then
+          log_ev "已调整 $d 双类HTB+FQ: ${cur_r:-?}M->${rate}M (1:10=${HTB_HI}M 1:20=${HTB_LO}M ${src})"
+          return 0
+        fi
       fi
       ;;
   esac
 
   cls0="$(clsact_count "$d")"
   $TC_BIN qdisc del dev "$d" root 2>/dev/null
-  if $TC_BIN qdisc add dev "$d" root handle 1: htb default 10 r2q "$HTB_R2Q" 2>/dev/null \
-    && $TC_BIN class add dev "$d" parent 1: classid 1:10 htb rate "${rate}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" 2>/dev/null \
-    && $TC_BIN qdisc add dev "$d" parent 1:10 fq 2>/dev/null; then
+  if $TC_BIN qdisc add dev "$d" root handle 1: htb default 20 r2q "$HTB_R2Q" 2>/dev/null \
+    && $TC_BIN class add dev "$d" parent 1: classid 1:1 htb rate "${rate}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" 2>/dev/null \
+    && $TC_BIN class add dev "$d" parent 1:1 classid 1:10 htb rate "${HTB_HI}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" prio 1 2>/dev/null \
+    && $TC_BIN class add dev "$d" parent 1:1 classid 1:20 htb rate "${HTB_LO}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" prio 2 2>/dev/null \
+    && $TC_BIN qdisc add dev "$d" parent 1:10 fq 2>/dev/null \
+    && $TC_BIN qdisc add dev "$d" parent 1:20 fq 2>/dev/null; then
+    U32_FAIL=0
+    _apply_u32_filters "$d"
+    [ "$U32_FAIL" -gt 0 ] && ufail_tag=" u32_fail=$U32_FAIL"
     cls1="$(clsact_count "$d")"
     printf '%s %s %s\n' "$(uptime_s)" "$rate" "$src" > "$RUN/htb_sess_${d}" 2>/dev/null
     [ "$cls0" != "$cls1" ] && log_ev "WARN $d clsact changed $cls0->$cls1"
-    log_ev "已应用 $d HTB+FQ ${rate}Mbit (${src}, r2q=$HTB_R2Q burst=$HTB_BURST clsact $cls0->$cls1)"
-    log_audit "SESS_START $d ${rate}M src=${src} clsact=${cls0}->${cls1}"
+    log_ev "已应用 $d 双类HTB+u32+FQ ${rate}Mbit (hi=${HTB_HI}M lo=${HTB_LO}M ${src}, r2q=$HTB_R2Q burst=$HTB_BURST clsact $cls0->$cls1${ufail_tag})"
+    log_audit "SESS_START $d ${rate}M mode=dual_u32 hi=${HTB_HI}M lo=${HTB_LO}M src=${src} clsact=${cls0}->${cls1}${ufail_tag}"
     return 0
   fi
-  log_ev "ERROR $d HTB+FQ ${rate}Mbit 失败，已恢复原生"
+  log_ev "ERROR $d 双类HTB+FQ ${rate}Mbit 失败，已恢复原生"
   log_audit "SESS_FAIL $d ${rate}M src=${src}"
   $TC_BIN qdisc del dev "$d" root 2>/dev/null
   return 1
 }
 
 restore_iface() {
-  local d="$1" cls0=0 cls1=0 root0="" st="" sb=0 sp=0 sd=0 so=0 sf="" ss0=0 sr0=0 ssrc="" dur=0 mb="0.0" verdict=""
+  local d="$1" cls0=0 cls1=0 root0="" st="" sb=0 sp=0 sd=0 so=0 cst="" hb=0 hp=0 hd=0 lb=0 lp=0 ld=0 sf="" ss0=0 sr0=0 ssrc="" dur=0 mb="0.0" verdict=""
   [ -d "/sys/class/net/$d/queues" ] || return 0
   root0="$(qdisc_root_line "$d")"
   [ -z "$root0" ] && return 0
   case "$root0" in *"mq 0: root"*|*"noqueue"*) return 0 ;; esac
 
-  # 在删除 root qdisc 前抓取一次 HTB 周期累计统计，零额外功耗审计实际介入程度
+  # 在删除 root qdisc 前抓取一次顶层 + 双类子桶累计统计，零额外功耗审计实际介入程度
   case "$root0" in
     *"htb 1: root"*)
       st="$(tc_qdisc_stats "$d")"
       read -r sb sp sd so <<EOF
 $st
+EOF
+      cst="$(tc_htb_class_stats "$d")"
+      read -r hb hp hd lb lp ld <<EOF
+$cst
 EOF
       sf="$RUN/htb_sess_${d}"
       if [ -r "$sf" ]; then
@@ -263,8 +346,9 @@ EOF
       else
         verdict="未触顶透明通过"
       fi
-      audit_bump sessions
-      log_audit "SESS_END $d dur=${dur}s rate=${sr0:-?}M src=${ssrc:-?} sent=${mb}MB pkt=${sp:-0} ov=${so:-0} drop=${sd:-0} => ${verdict}"
+      audit_bump sessions 1
+      [ "${hp:-0}" -gt 0 ] && audit_bump hi "${hp:-0}"
+      log_audit "SESS_END $d dur=${dur}s rate=${sr0:-?}M src=${ssrc:-?} sent=${mb}MB pkt=${sp:-0} hi=${hp:-0}(${hd:-0}d) lo=${lp:-0}(${ld:-0}d) ov=${so:-0} drop=${sd:-0} => ${verdict}"
       ;;
   esac
 

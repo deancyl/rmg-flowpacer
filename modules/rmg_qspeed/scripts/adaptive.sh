@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed v0.2.1 — 加固版被动自适应实验控制器 (默认关闭)
+# RMG QSpeed v0.3.0 — 加固版被动自适应实验控制器 (默认关闭)
 # 修复审计全部 P0/P1 缺陷 + 实机缺陷：
 #   1. 共用 qspeed_lib.sh 的 LOCKD 原子锁 + apply_htb_fq/restore_iface（零重复、零竞态）；
 #   2. 严格门控：使用 dumpsys power 权威判定【亮屏 或 热点 swlan0 在线】（修复 S23U panel/brightness 恒为 0 误判息屏）；

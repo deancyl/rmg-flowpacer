@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed v0.2.1 — 0 轮询 netlink 监听守护 (ip -o monitor link)
+# RMG QSpeed v0.3.0 — 0 轮询 netlink 监听守护 (ip -o monitor link)
 # 平时阻塞睡在 FIFO 上，CPU 占用接近 0，不定时唤醒手机。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then

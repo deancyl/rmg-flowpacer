@@ -16,10 +16,10 @@ RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
 _VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v0.2.1}"
+_VER="${_VER:-v0.3.0}"
 
 echo "=========================================="
-echo "  RMG QSpeed ${_VER} (HTB+FQ) 体检与同步"
+echo "  RMG QSpeed ${_VER} (HTB双类+u32+FQ) 体检"
 echo "=========================================="
 echo ""
 

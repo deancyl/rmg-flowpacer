@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed v0.2.1 — 事件驱动 HTB+FQ 塑形底座（BSSID+频段档案 + 零功耗审计 + 可选加固被动自适应）
+# RMG QSpeed v0.3.0 — 双类 HTB+u32+FQ 塑形底座（BSSID+频段档案 + 零功耗 hi_pkt 审计 + 双并发 Wi-Fi 校准）
 # 零 fq_codel 丢包、零 sysctl 改动、不触碰 /system /vendor /product、clsact BPF、tun0、swlan0、IMS PDN。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -11,7 +11,7 @@ case ":$PATH:" in
   *) [ -d /data/adb/ksu/bin ] && export PATH="$PATH:/data/adb/ksu/bin" ;;
 esac
 
-VER="v0.2.1"
+VER="v0.3.0"
 umask 0022
 MODDIR="${0%/*}/.."
 case "$MODDIR" in
@@ -114,7 +114,7 @@ update_desc() {
   if [ "$m" = "observe" ]; then
     desc="RMG QSpeed ${VER} [只读观测]：已还原原生 mq 0:，未开启塑形。"
   else
-    desc="RMG QSpeed ${VER} [HTB+FQ]：Wi-Fi=${wdesc} | 蜂窝=${cdesc} | 自适应=${adap} | 保护 clsact 与 IMS。"
+    desc="RMG QSpeed ${VER} [HTB双类+u32+FQ]：Wi-Fi=${wdesc} | 蜂窝=${cdesc} | 自适应=${adap} | 保护 clsact 与 IMS。"
   fi
   KSU_MODULE=rmg_qspeed "$KSUD_BIN" module config set --temp override.description "$desc" >/dev/null 2>&1 || true
 }
@@ -348,7 +348,18 @@ calibrate_dev() {
 
   b0=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null || echo 0)
   t0=$(uptime_cs)
-  head -c 35000000 /dev/zero | curl -s -o /dev/null --connect-timeout 2 -m 4 $ifopt -X POST --data-binary @- "$CAL_SINK" >/dev/null 2>&1
+  if [ "$kind" = "wifi" ]; then
+    # Wi-Fi 启用双并发 4s 测速，避免 5GHz 单流偏保守；蜂窝维持单流省流量
+    local _p1 _p2 _st_n=2
+    head -c 60000000 /dev/zero | curl -s -o /dev/null --connect-timeout 2 -m 4 $ifopt -X POST --data-binary @- "$CAL_SINK" >/dev/null 2>&1 &
+    _p1=$!
+    head -c 60000000 /dev/zero | curl -s -o /dev/null --connect-timeout 2 -m 4 $ifopt -X POST --data-binary @- "$CAL_SINK" >/dev/null 2>&1 &
+    _p2=$!
+    wait "$_p1" "$_p2" 2>/dev/null
+  else
+    local _st_n=1
+    head -c 35000000 /dev/zero | curl -s -o /dev/null --connect-timeout 2 -m 4 $ifopt -X POST --data-binary @- "$CAL_SINK" >/dev/null 2>&1
+  fi
   t1=$(uptime_cs)
   b1=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null || echo 0)
 
@@ -359,8 +370,8 @@ calibrate_dev() {
 
   if [ "$mbps" -lt 5 ]; then
     [ -n "$prev_cap" ] && apply_htb_fq "$dev" "$prev_cap" "calibrate_rollback" >/dev/null 2>&1
-    log_ev "测速无效/过低: $dev ${mbps}Mbps (${dt_cs}cs)，已恢复原状(${prev_cap:-原生})"
-    log_audit "CAL_FAIL $dev ${mbps}Mbps dt=${dt_cs}cs restored=${prev_cap:-native}"
+    log_ev "测速无效/过低: $dev ${mbps}Mbps (${dt_cs}cs, streams=${_st_n})，已恢复原状(${prev_cap:-原生})"
+    log_audit "CAL_FAIL $dev ${mbps}Mbps dt=${dt_cs}cs streams=${_st_n} restored=${prev_cap:-native}"
     echo "WARN: $dev 实测仅 ${mbps}Mbps（过低或空口拥堵），已保持原状"
     return 1
   fi
@@ -371,14 +382,14 @@ calibrate_dev() {
 
   if [ "$kind" = "wifi" ]; then
     save_bssid_profile "$cap" "$CUR_BSSID" "$CUR_BAND" "$CUR_SSID"
-    log_ev "测速锁定 Wi-Fi ${CUR_SSID:-?} [${CUR_BSSID}|${CUR_BAND}]: ${mbps}Mbps -> HTB+FQ ${cap}M"
-    log_audit "CAL_OK wifi ${CUR_SSID:-?}[${CUR_BSSID}|${CUR_BAND}] measured=${mbps}M cap=${cap}M"
-    echo "OK: ${CUR_SSID:-?} (${CUR_BAND}) 实测 ${mbps}Mbps -> 已锁定 HTB+FQ ${cap}Mbps${warn_vpn}"
+    log_ev "双流测速锁定 Wi-Fi ${CUR_SSID:-?} [${CUR_BSSID}|${CUR_BAND}]: ${mbps}Mbps -> 双类HTB+u32+FQ ${cap}M"
+    log_audit "CAL_OK wifi ${CUR_SSID:-?}[${CUR_BSSID}|${CUR_BAND}] measured=${mbps}M cap=${cap}M streams=${_st_n}"
+    echo "OK: ${CUR_SSID:-?} (${CUR_BAND}) 双流实测 ${mbps}Mbps -> 已锁定双类 HTB+u32+FQ ${cap}Mbps${warn_vpn}"
   else
     echo "$cap" > "$RUN/cell_rate"
-    log_ev "测速锁定蜂窝 $dev: ${mbps}Mbps -> HTB+FQ ${cap}M"
-    log_audit "CAL_OK cell $dev measured=${mbps}M cap=${cap}M"
-    echo "OK: $dev 实测 ${mbps}Mbps -> 已锁定 HTB+FQ ${cap}Mbps (85%)"
+    log_ev "测速锁定蜂窝 $dev: ${mbps}Mbps -> 双类HTB+u32+FQ ${cap}M"
+    log_audit "CAL_OK cell $dev measured=${mbps}M cap=${cap}M streams=${_st_n}"
+    echo "OK: $dev 实测 ${mbps}Mbps -> 已锁定双类 HTB+u32+FQ ${cap}Mbps (85%)"
   fi
   do_sync
 }
@@ -423,8 +434,8 @@ do_status() {
   fi
   [ -r "$RUN/adaptive_state" ] && read -r astate < "$RUN/adaptive_state" 2>/dev/null
   audit_read_stats
-  printf '{"ver":"%s","mode":"%s","adaptive":"%s","cell_rate":"%s","watch_pid":%s,"ipmon_pid":%s,"adapt_pid":%s,"adapt_state":"%s","ssid":"%s","bssid":"%s","band":"%s","freq":%s,"ssid_rate":"%s","wlan0":%s,"cell":[%s],"profiles":[%s],"audit":{"ok":%s,"flat":%s,"revert":%s,"expand":%s,"sessions":%s}}\n' \
-    "$VER" "$m" "$adap" "$cr" "$wp" "$ipm" "$ap" "$(json_esc "$astate")" "$(json_esc "$CUR_SSID")" "$CUR_BSSID" "$CUR_BAND" "$CUR_FREQ" "$sr" "$wj" "$cj" "$profs" "$A_OK" "$A_FLAT" "$A_REV" "$A_EXP" "$A_SESS"
+  printf '{"ver":"%s","mode":"%s","adaptive":"%s","cell_rate":"%s","watch_pid":%s,"ipmon_pid":%s,"adapt_pid":%s,"adapt_state":"%s","ssid":"%s","bssid":"%s","band":"%s","freq":%s,"ssid_rate":"%s","wlan0":%s,"cell":[%s],"profiles":[%s],"audit":{"ok":%s,"flat":%s,"revert":%s,"expand":%s,"sessions":%s,"hi":%s}}\n' \
+    "$VER" "$m" "$adap" "$cr" "$wp" "$ipm" "$ap" "$(json_esc "$astate")" "$(json_esc "$CUR_SSID")" "$CUR_BSSID" "$CUR_BAND" "$CUR_FREQ" "$sr" "$wj" "$cj" "$profs" "$A_OK" "$A_FLAT" "$A_REV" "$A_EXP" "$A_SESS" "$A_HI"
 }
 
 do_report() {
@@ -438,7 +449,7 @@ do_report() {
   [ -r "$RUN/adaptive_state" ] && read -r astate < "$RUN/adaptive_state" 2>/dev/null
   audit_read_stats
   echo "[1] 运行与感知:"
-  echo "  * 版本: $VER (HTB+FQ 底座 · 仅管上行 TX · 0 sysctl 改动)"
+  echo "  * 版本: $VER (双类 HTB+u32+FQ 底座 · 仅管上行 TX · 0 sysctl 改动)"
   echo "  * 模式: $m | 蜂窝预设: $cr | 自适应实验开关: $adap"
   if [ -n "$CUR_BSSID" ]; then
     echo "  * Wi-Fi: ${CUR_SSID:-?} [${CUR_BSSID} | ${CUR_BAND} ${CUR_FREQ}MHz]${sr:+ (已锁定 ${sr}Mbps)}"
@@ -469,7 +480,7 @@ EOF
   done
   echo ""
   echo "[3] 优化效果审计 (零额外功耗 · 事件搭便车):"
-  echo "  * 累计 HTB 会话: $A_SESS | 降延迟生效: $A_OK | 持平: $A_FLAT | 扩容: $A_EXP | 止损回退: $A_REV"
+  echo "  * 累计 HTB 会话: $A_SESS | 高优保护包: $A_HI | 降延迟生效: $A_OK | 持平: $A_FLAT | 扩容: $A_EXP | 止损回退: $A_REV"
 }
 
 case "$1" in

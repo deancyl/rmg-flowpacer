@@ -1,0 +1,138 @@
+# Changelog — RMG FlowPacer
+
+> 所有历史版本说明均基于真实发布包与实机验证记录编写。内部模块 ID 暂保留 `rmg_qspeed` 以兼容无缝升级。
+
+---
+
+<!-- v0.3.0 (2026-12-23) -->
+## RMG FlowPacer v0.3.0（Latest · 内部代号 `rmg_qspeed`）
+
+### 白话说明
+这是目前最接近完整“流量节奏塑形”的正式版！在之前单队列的基础上，把**控制小包（ping / 网页 DNS 查询 / 下载确认回包 ACK / 握手包）单独分到 VIP 高优车道**，就算你上传大文件把宽带跑满，小包也能插队抢先发出——实测 5GHz Wi-Fi 平均 ping 比上一版再降 **`30%–45%`**！同时把 Wi-Fi 一键测速升级成**双并发 4 秒测速**（以前单流测太保守，5GHz 只能测出 `72M`，现在能准确测出 **`184M`**），审计日志也新增了“到底保护了多少个高优小包”的统计。
+
+### 技术细节
+- **核心升级：双类 `HTB + u32 纯协议优先级 + FQ`（`scripts/qspeed_lib.sh`）**
+  - qdisc 树结构：`root 1: htb default 20` → 父桶 `1:1`（共享总上限 `CAP`）→ 子桶 `1:10`（`prio 1`，保底 `25%` / 下限 `2M` / 可借用 `100%` + `fq`）与 `1:20`（`prio 2`，保底 `75%` / 可借用 `100%` + `fq`）。
+  - 9 条纯协议 `u32` 分类规则（零 `iptables mangle`、零 App 白名单）：IPv4（`ICMP`、`UDP:53`、`<64B TCP ACK/ctrl`、`SYN`、`FIN`、`RST`）+ IPv6（`ICMPv6`、`UDPv6:53`、`<64B TCPv6 ACK/ctrl`）；单条失败仅记 `WARN u32_fail` 容错跳过不阻断。
+  - 保持纯净 `default 20`，不加 `catchall` filter（实测 `ip`/`ipv6` 同 `prio` 会触发 `RTNETLINK: Invalid argument`，而 `default 20` 无重建间隙时 `dropped=0`、`direct_packets_stat=3`）。
+- **兼容性修复与无断流动态调速**
+  - `cur_htb_rate()` 改为精确匹配父桶 **`class htb 1:1`**（避免误读子桶 `1:10` 的 `25%` 速率，同时向后兼容旧单类 `1:10`）。
+  - `apply_htb_fq()` 支持动态 `class change`：**扩容先父后子，缩容先子后父**，调速期间 `fq` handle 保持不变（零重建断流）。
+- **审计升级 `hi_pkt`（零额外轮询开销）**
+  - 新增 `tc_htb_class_stats()`；`audit_stats` 向后兼容旧 5 列并扩充第 6 列 `hi_total`。
+  - `SESS_END` 新增 `hi=<pkt>(<drop>d) lo=<pkt>(<drop>d)` 字段；WebUI 与 `action.sh` 同步展示 `高优` 保护包总数。
+- **P2：Wi-Fi 双并发 4s 测速校准（`scripts/qspeed.sh`）**
+  - `calibrate wifi` 升级为 2 路并发 `curl --interface wlan0 -m 4`（总耗时仍 ~4s，封顶 `200 Mbps`）；蜂窝维持单流省流量；`CAL_OK` 增加 `streams=2|1`。
+- **文档/UI 同步**：`module.prop`、`customize.sh`、`action.sh`、`watch_link.sh`、`adaptive.sh`、`webroot/index.html` 统一同步至 `v0.3.0`（`versionCode=5`）；保留内部 `id=rmg_qspeed` 以无缝覆盖升级。
+
+### 实测验证（`SM-S9180`）
+- **A/B 对比（5GHz Wi-Fi `60M`，3 轮复核）**：双类较单类平均 ping **`6.6–7.5ms → 4.1–4.7ms`（`-30% ~ -45%`）**；HTTP TTFB 中位 **`42–45ms → 39–41ms`**（较原生 `49ms` **`-16% ~ -20%`**）；高优桶 `1:10` 始终 `dropped=0`。
+- **动态调速**：`45M → 80M → 20M` 期间 `fq` handles 始终为 `8263:,8264:` 未重建，`u32_rules=9`，`status.htb` 准确返回父桶速率。
+- **双流校准**：5GHz Wi-Fi 实测 **`184Mbps → 156Mbps`**（原单流仅 `72M→61M`），无残留 `curl`；`SESS_END` 实测捕获 **`hi=659(0d) lo=26(0d)`**。
+- **回归与安全**：本地 `37/37 PASS`；设备端 `mksh -n` 8/8 通过；`tombstones=64`（无新增）；`SELinux=Enforcing`；`clsact=1`、`ims2/8=0`、`rmg_netguard v3.4.0` 健康。
+
+### 已知小瑕疵
+- 动态 `class change` 调速时未刷新 `htb_sess_<dev>` 中记录的初始 `rate` 字段，故中途调速会话的 `SESS_END` 显示为建树初始速率（无功能影响，待后续版本顺手同步）。
+
+### 附件校验
+- `rmg_qspeed-v0.3.0.zip`（27002 bytes）
+- SHA256: `c9b35d3eeb69f5cf17bc9bc1f0f003f2822638739e6cf62230953fb57482fee7`
+
+---
+
+<!-- v0.2.1 (2026-12-23) -->
+## RMG FlowPacer v0.2.1（内部代号 `rmg_qspeed`）
+
+### 白话说明
+实机挂机一天查日志抓出并修好了 2 个导致“自适应开了却在装睡/消失”的真 bug，同时加上了**不费电的“到底有没有优化网速”审计日志**——不用后台轮询，点开卡片或 WebUI 就能看懂有没有介入限速、有没有丢包、延迟到底降没降。
+
+### 技术细节
+- **修复亮息屏误判（`scripts/adaptive.sh`）**：`SM-S9180` 实测 `panel/brightness` 与 `panel0-backlight/actual_brightness` 恒为 `0`，`panel0-backlight/brightness` 息屏仍非零（`122`）；改为读取 `dumpsys power` 权威判断 `mWakefulness=Awake` **且** `mHoldingDisplaySuspendBlocker=true`（实测耗时 `~50ms`，默认 `adaptive=off` 时零开销）。
+- **修复后台会话脱离与 PID 权限（`scripts/qspeed.sh` / `watch_link.sh`）**：`start_watcher` / `start_adaptive` 统一使用 `/system/bin/setsid` + `umask 0022`，解决 WebUI `umask 0077` 导致 `adaptive.pid` 为 `0600` 及潜在连带 `SIGKILL` 风险；`adaptive.sh` 异常终止时写 `ADAPT_EXIT reason=signal`。
+- **新增零功耗事件驱动审计日志（`run/audit.log` + `run/audit_stats`）**：
+  - `NET_CHG`：基于 `run/last_net_sig` 去重记录网络跃迁。
+  - `SESS_START` / `SESS_END`：撤回 HTB 前抓一次 `tc -s qdisc`，输出 `dur`、`sent`、`pkt`、`ov`（overlimits）、`drop` 与结论（`已介入整形` / `未触顶透明通过` / `有队列丢包`）。
+  - `AUDIT_OK` / `AUDIT_FLAT` / `AUDIT_REVERT` / `AUDIT_EXPAND`：直接复用 `tighten` 下一轮自然 RTT 采样对比前后延迟，**0 额外 ping**。
+- **修复 2 个验证期发现的状态机瑕疵**：
+  1. `adaptive=on` 下手动取消 `cell_preset` / `wifi_profile` 时，按 `htb_sess_<dev>` 来源立即回滚原生，不再误标为“自适”残留。
+  2. `start`/`restart` 启动链传 `do_sync boot` 跳过 `WARN adaptive_missing` 假告警；仅 `watch_link.sh` 触发的 `sync` 检测异常缺失。
+- **`action.sh` & `webroot/index.html`**：新增 `[3] 优化效果审计`、审计摘要行与 `ov`/`drop` 徽标；修复 `htb=offM` 文案。
+
+### 实测验证（`SM-S9180`）
+- 本地回归 `28/28 PASS`；`mksh -n` 8/8 通过。
+- `umask 0077` 模拟下 `watch.pid`/`adaptive.pid` 权限均为 `0644`，且 `ppid=1, sid=pid` 独立会话；亮屏状态正确进入 `wlan0 0 0 -1 idle`。
+- 连续 2 次 `sync` 去重校验 `audit_lines: 5 -> 5`；`tombstones` 无新增。
+
+### 附件校验
+- `rmg_qspeed-v0.2.1.zip`（25514 bytes）
+- SHA256: `5d3ae4afda4a74e69fb46149e328288088bbf5d95013eb92ede6a16d7f213e05`
+
+---
+
+<!-- v0.2.0 (2026-12-22) -->
+## RMG FlowPacer v0.2.0（内部代号 `rmg_qspeed`）
+
+### 白话说明
+**彻底推翻重做的大版本！** 把实测坑人的 `fq_codel` 和 TCP 参数改动全部删掉，换成实机对决胜出的 **`HTB + FQ`** 方案——蜂窝满载网页首包时间直接腰斩（`-48%`），5GHz Wi-Fi 满载最高延迟降了 `76%`，而且 **0 丢包**。同时按路由器物理地址+频段分开记忆档案，并加了一个**默认关闭**的“被动自适应”实验开关。
+
+### 技术细节
+- **核心架构重构（11 个文件，`versionCode=3`）**：新增共享库 `scripts/qspeed_lib.sh`（安全 `MODDIR` 探测、`return` 保护、共用原子锁 `LOCKD`、单调时钟 `/proc/uptime`、`htb_params_for_rate()` 按速率区间匹配 `r2q`/`burst`）与独立控制器 `scripts/adaptive.sh`（默认 `off`）。
+- **调度切换为 `HTB + FQ`**：移除 `fq_codel` 与全部 TCP `sysctl` 改动；统一通过 `apply_htb_fq` / `restore_iface` 管理并校验 `clsact` 数量不变。
+- **档案精确化**：Wi-Fi 档案键从 `SSID` 升级为 **`BSSID|band`（`2g`/`5g`/`6g`）**，防止双频合一路由互串。
+- **测速校准加固**：`calibrate` 改用 `/proc/uptime` 百分秒计速，`<5 Mbps` 或失败自动恢复 `prev_cap`，检测 `tun0` 时输出直连绑定提醒。
+- **守护可靠性修复**：`qspeed.sh` 新增 `kill_verified()`（校验 `/proc/<pid>/cmdline` 后 `TERM → 0.6s → KILL`），修复 `stop` / `set_adaptive off` 时子进程偶发残留；`service.sh` 对齐调用 `stop_daemons`。
+- **加固被动自适应（默认关闭）**：共用 `LOCKD`、严格尊重 `is_pinned`、3 样本中位数 RTT + IPv6 回退（`2400:3200::1`）、慢上浮 `base_rtt`、连续 2 次收紧无改善止损回退并冷却 `300s`。
+
+### 实测验证（`SM-S9180`）
+- 蜂窝 `rmnet_data0`（`45M`）：HTTP TTFB 中位 **`176ms → 92ms`（`-48%`）**，0 丢包。
+- 5GHz Wi-Fi（`61M`）：满载 ping max **`71.3ms → 16.8ms`（`-76%`）**，0 丢包。
+- 本地回归 `20/20 PASS`；`mksh -n` 8/8 通过；`tombstones` 未增。
+
+### 附件校验
+- `rmg_qspeed-v0.2.0.zip`（22159 bytes）
+- SHA256: `0961abcc4fccb3ec89f68f210d145ffa7608d7c29619ee889cac25d25c6d0e64`
+
+---
+
+<!-- v0.1.1 (2026-12-22) -->
+## RMG FlowPacer v0.1.1（历史归档 · 内部代号 `rmg_qspeed`）
+
+> [!WARNING]
+> **已废弃版本（仅供历史演进归档，请勿在生产环境安装）**
+> 与 `v0.1.0` 一样仍使用 `fq_codel` + TCP `sysctl` 三件套（蜂窝实测存在高丢包及上传降速问题），已在 `v0.2.0` 彻底推翻重构为 `HTB + FQ`。请直接下载最新正式版 **`v0.3.0`**。
+
+### 白话说明
+在第一版基础上的小修小补：减少网络事件误触发、修好带特殊字符 Wi-Fi 名称的档案保存 bug、修复手机端 WebUI 状态标签换行挤排版的问题。
+
+### 技术细节（相对 `v0.1.0` 的真实代码差异）
+- **`scripts/watch_link.sh`**：增加 netlink 状态过滤，仅响应 `state UP` / `state DOWN` / `state UNKNOWN` / `NO-CARRIER` / `LOWER_UP` / `Deleted ` 事件，避免无关链路消息频繁触发 `sync`。
+- **`scripts/qspeed.sh`**：`save_ssid_profile` / `del_ssid_profile` 中 `awk -v s="$ssid"` 改为 `SSID="$ssid" awk '... ENVIRON["SSID"]'`，消除 SSID 含反斜杠时的转义隐患。
+- **`webroot/index.html`**：左侧 `.row span` 增加 `white-space:nowrap;flex-shrink:0`，右侧 `.row b` 支持 `flex-wrap` 并微调徽标字号与内边距。
+- 元数据更新至 `v0.1.1`（`versionCode=2`）。
+
+### 附件校验
+- `rmg_qspeed-v0.1.1.zip`（15519 bytes）
+- SHA256: `5f226aeeb799030a0f311ec1af240e00c68549b30d0b27c163cdaec70c3fe862`
+
+---
+
+<!-- v0.1.0 (2026-12-22) -->
+## RMG FlowPacer v0.1.0（历史归档 · 内部代号 `rmg_qspeed`）
+
+> [!WARNING]
+> **已废弃版本（仅供历史演进归档，请勿在生产环境安装）**
+> 后续实机 A/B 测试证实本版本采用的 `fq_codel` 在蜂窝 `rmnet_data0` 上会引起 **15%–36% ping 丢包**与流不均衡，TCP `sysctl` 三件套中 `tcp_notsent_lowat=32KB` 会使上传下降约 **-16%**。请直接下载最新正式版 **`v0.3.0`**。
+
+### 白话说明
+这是第一版原型：尝试在不改系统文件的前提下，用零轮询监听网络变化，给 Wi-Fi 和蜂窝挂上队列调度并微调 TCP 参数，顺带提供 KernelSU 卡片执行按钮和 WebUI 控制台。
+
+### 技术细节
+- **文件结构**（9 个文件，`versionCode=1`）：`action.sh`、`customize.sh`、`hotinstall.sh`、`service.sh`、`uninstall.sh`、`module.prop`、`scripts/qspeed.sh`、`scripts/watch_link.sh`、`webroot/index.html`。
+- **调度方案**：保留高通多队列框架（显式 `root handle 1: mq`）并在子队列挂载 `fq_codel`；Wi-Fi 支持手动/按 SSID `HTB` 限速。
+- **内核参数**：应用 `tcp_slow_start_after_idle=0`、`tcp_notsent_lowat=32768`、`tcp_mtu_probing=1`（支持回滚恢复）。
+- **感知与保护**：使用 `ip -o monitor link` 阻塞监听 FIFO；跳过 IMS PDN 并保留热点 `clsact` BPF。
+
+### 附件校验
+- `rmg_qspeed-v0.1.0.zip`（15428 bytes）
+- SHA256: `e9a3edaa5d600eb489c4a727bf378d2c8c016ea9432b02378cfe165a792cce42`
+
