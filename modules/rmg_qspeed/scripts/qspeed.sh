@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed v0.2.0 — 事件驱动 HTB+FQ 塑形底座（BSSID+频段档案 + 可选加固被动自适应）
+# RMG QSpeed v0.2.1 — 事件驱动 HTB+FQ 塑形底座（BSSID+频段档案 + 零功耗审计 + 可选加固被动自适应）
 # 零 fq_codel 丢包、零 sysctl 改动、不触碰 /system /vendor /product、clsact BPF、tun0、swlan0、IMS PDN。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -11,7 +11,8 @@ case ":$PATH:" in
   *) [ -d /data/adb/ksu/bin ] && export PATH="$PATH:/data/adb/ksu/bin" ;;
 esac
 
-VER="v0.2.0"
+VER="v0.2.1"
+umask 0022
 MODDIR="${0%/*}/.."
 case "$MODDIR" in
   */scripts/..) MODDIR="${MODDIR%/scripts/..}" ;;
@@ -119,7 +120,7 @@ update_desc() {
 }
 
 do_sync() {
-  local m adap cr sr cells first_cell="" d gw wdesc="原生" cdesc="原生"
+  local caller="${1:-sync}" m adap cr sr cells first_cell="" d gw wdesc="原生" cdesc="原生" _ssrc=""
   [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] && return 0
   m="$(get_mode)"
   adap="$(get_adaptive)"
@@ -145,7 +146,7 @@ do_sync() {
     sr=""; [ -n "$CUR_BSSID" ] && sr="$(lookup_bssid_rate "$CUR_BSSID" "$CUR_BAND" 2>/dev/null || true)"
     if [ -n "$sr" ]; then
       echo "1" > "$RUN/wlan_pinned"
-      if apply_htb_fq wlan0 "$sr"; then
+      if apply_htb_fq wlan0 "$sr" "wifi_profile"; then
         echo "1" > "$RUN/wlan_htb_active"
         wdesc="${sr}M(${CUR_BAND})"
       else
@@ -153,7 +154,9 @@ do_sync() {
       fi
     else
       echo "0" > "$RUN/wlan_pinned"
-      if [ "$adap" = "off" ]; then
+      _ssrc=""
+      [ -r "$RUN/htb_sess_wlan0" ] && read -r _ _ _ssrc < "$RUN/htb_sess_wlan0" 2>/dev/null
+      if [ "$adap" = "off" ] || [ "$_ssrc" = "wifi_profile" ]; then
         restore_iface wlan0
         echo "0" > "$RUN/wlan_htb_active"
         wdesc="原生"
@@ -181,13 +184,15 @@ do_sync() {
       [ -z "$first_cell" ] && first_cell="$d"
       if [ "$cr" != "off" ]; then
         echo "1" > "$RUN/cell_pinned"
-        if apply_htb_fq "$d" "$cr"; then
+        if apply_htb_fq "$d" "$cr" "cell_preset"; then
           echo "1" > "$RUN/cell_htb_active"
           cdesc="${cr}M(锁定)"
         fi
       else
         echo "0" > "$RUN/cell_pinned"
-        if [ "$adap" = "off" ]; then
+        _ssrc=""
+        [ -r "$RUN/htb_sess_${d}" ] && read -r _ _ _ssrc < "$RUN/htb_sess_${d}" 2>/dev/null
+        if [ "$adap" = "off" ] || [ "$_ssrc" = "cell_preset" ]; then
           restore_iface "$d"
           echo "0" > "$RUN/cell_htb_active"
           cdesc="原生"
@@ -203,6 +208,33 @@ do_sync() {
   done
   echo "$first_cell" > "$RUN/active_cell"
   [ -z "$first_cell" ] && cdesc="idle" && echo "0" > "$RUN/cell_htb_active"
+
+  # 零轮询去重网络跃迁日志：仅在连接/断连/AP/蜂窝接口变化时记一行
+  local _sig="" _old_sig="" _ap_dead=""
+  if [ -n "$CUR_BSSID" ]; then
+    _sig="w=up:${CUR_SSID:-?}[${CUR_BSSID}|${CUR_BAND}]:${wdesc};c=${first_cell:-none}:${cdesc}"
+  else
+    _sig="w=down;c=${first_cell:-none}:${cdesc}"
+  fi
+  [ -r "$RUN/last_net_sig" ] && read -r _old_sig < "$RUN/last_net_sig" 2>/dev/null
+  if [ "$_sig" != "$_old_sig" ]; then
+    echo "$_sig" > "$RUN/last_net_sig" 2>/dev/null
+    log_ev "NET_CHG $_sig"
+    log_audit "NET_CHG $_sig"
+  fi
+
+  # 被动检测 adaptive.sh 是否异常消失（仅 sync 事件检测，启动链传入 boot 时跳过避免误报）
+  if [ "$adap" = "on" ] && [ "$caller" != "boot" ]; then
+    _ap_dead="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"
+    if [ -z "$_ap_dead" ] && [ ! -f "$RUN/adap_dead_warned" ]; then
+      local _stale=""
+      [ -r "$RUN/adaptive.pid" ] && read -r _stale < "$RUN/adaptive.pid" 2>/dev/null
+      log_ev "WARN adaptive.sh 未运行（残留 PID ${_stale:-无}），请在 WebUI 或执行按钮重启"
+      log_audit "WARN adaptive_missing stale_pid=${_stale:-none}"
+      : > "$RUN/adap_dead_warned" 2>/dev/null
+    fi
+  fi
+
   update_desc "auto" "$wdesc" "$cdesc" "$adap"
 }
 
@@ -246,14 +278,26 @@ stop_daemons() {
       [ "$p" != "$$" ] && kill_verified "$p" "$pat"
     done
   done
-  rm -f "$RUN/link.fifo" 2>/dev/null
+  rm -f "$RUN/link.fifo" "$RUN/adap_dead_warned" 2>/dev/null
+}
+
+SETSID_BIN="/system/bin/setsid"; [ -x "$SETSID_BIN" ] || SETSID_BIN=""
+
+_spawn_detached() {
+  local script="$1"
+  if [ -n "$SETSID_BIN" ]; then
+    (umask 0022; "$SETSID_BIN" /system/bin/sh "$script" </dev/null >/dev/null 2>&1 &)
+  else
+    (umask 0022; nohup /system/bin/sh "$script" </dev/null >/dev/null 2>&1 &)
+  fi
 }
 
 start_watcher() {
   local p
   p="$(is_pid_match "$RUN/watch.pid" "watch_link.sh")"
   [ -n "$p" ] && return 0
-  nohup /system/bin/sh "$MODDIR/scripts/watch_link.sh" </dev/null >/dev/null 2>&1 &
+  rm -f "$RUN/watch.pid" 2>/dev/null
+  _spawn_detached "$MODDIR/scripts/watch_link.sh"
   sleep 0.3 2>/dev/null || sleep 1
   p="$(is_pid_match "$RUN/watch.pid" "watch_link.sh")"
   [ -n "$p" ] && log_ev "已启动 0 轮询网络感知 (watch PID $p)"
@@ -265,7 +309,8 @@ start_adaptive() {
   [ "$(get_adaptive)" != "on" ] && return 0
   p="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"
   [ -n "$p" ] && return 0
-  nohup /system/bin/sh "$MODDIR/scripts/adaptive.sh" </dev/null >/dev/null 2>&1 &
+  rm -f "$RUN/adaptive.pid" "$RUN/adap_dead_warned" 2>/dev/null
+  _spawn_detached "$MODDIR/scripts/adaptive.sh"
   sleep 0.3 2>/dev/null || sleep 1
   p="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"
   [ -n "$p" ] && log_ev "已启动加固被动自适应 (adaptive PID $p)"
@@ -275,7 +320,7 @@ stop_adaptive_only() {
   local p
   p="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"
   [ -n "$p" ] && kill_verified "$p" "adaptive.sh"
-  rm -f "$RUN/adaptive.pid" 2>/dev/null
+  rm -f "$RUN/adaptive.pid" "$RUN/adap_dead_warned" 2>/dev/null
   for p in $(pgrep -f "rmg_qspeed/scripts/adaptive.sh" 2>/dev/null); do
     [ "$p" != "$$" ] && kill_verified "$p" "rmg_qspeed/scripts/adaptive.sh"
   done
@@ -313,8 +358,9 @@ calibrate_dev() {
   mbps="$(awk -v b="$db" -v t="$dt_cs" 'BEGIN{printf "%d", b*8/(t*10000)}')"
 
   if [ "$mbps" -lt 5 ]; then
-    [ -n "$prev_cap" ] && apply_htb_fq "$dev" "$prev_cap" >/dev/null 2>&1
+    [ -n "$prev_cap" ] && apply_htb_fq "$dev" "$prev_cap" "calibrate_rollback" >/dev/null 2>&1
     log_ev "测速无效/过低: $dev ${mbps}Mbps (${dt_cs}cs)，已恢复原状(${prev_cap:-原生})"
+    log_audit "CAL_FAIL $dev ${mbps}Mbps dt=${dt_cs}cs restored=${prev_cap:-native}"
     echo "WARN: $dev 实测仅 ${mbps}Mbps（过低或空口拥堵），已保持原状"
     return 1
   fi
@@ -326,25 +372,30 @@ calibrate_dev() {
   if [ "$kind" = "wifi" ]; then
     save_bssid_profile "$cap" "$CUR_BSSID" "$CUR_BAND" "$CUR_SSID"
     log_ev "测速锁定 Wi-Fi ${CUR_SSID:-?} [${CUR_BSSID}|${CUR_BAND}]: ${mbps}Mbps -> HTB+FQ ${cap}M"
+    log_audit "CAL_OK wifi ${CUR_SSID:-?}[${CUR_BSSID}|${CUR_BAND}] measured=${mbps}M cap=${cap}M"
     echo "OK: ${CUR_SSID:-?} (${CUR_BAND}) 实测 ${mbps}Mbps -> 已锁定 HTB+FQ ${cap}Mbps${warn_vpn}"
   else
     echo "$cap" > "$RUN/cell_rate"
     log_ev "测速锁定蜂窝 $dev: ${mbps}Mbps -> HTB+FQ ${cap}M"
+    log_audit "CAL_OK cell $dev measured=${mbps}M cap=${cap}M"
     echo "OK: $dev 实测 ${mbps}Mbps -> 已锁定 HTB+FQ ${cap}Mbps (85%)"
   fi
   do_sync
 }
 
 iface_json() {
-  local d="$1" root qtype htb_r cls drop
+  local d="$1" root qtype htb_r cls st="" sb=0 sp=0 sd=0 so=0 smb="0.0"
   [ -d "/sys/class/net/$d" ] || return 0
   root="$(qdisc_root_line "$d")"
   qtype="$(echo "$root" | awk '{print $2":"$3}')"
   htb_r="$(cur_htb_rate "$d")"; [ -z "$htb_r" ] && htb_r=0
   cls="$(clsact_count "$d")"
-  drop="$($TC_BIN -s qdisc show dev "$d" 2>/dev/null | awk 'NR==2{for(i=1;i<=NF;i++)if($i=="(dropped"){v=$(i+1);sub(/,/,"",v);print v;exit}}')"
-  [ -z "$drop" ] && drop=0
-  printf '{"dev":"%s","qdisc":"%s","htb":%s,"clsact":%s,"dropped":%s}' "$d" "$qtype" "$htb_r" "$cls" "$drop"
+  st="$(tc_qdisc_stats "$d")"
+  read -r sb sp sd so <<EOF
+$st
+EOF
+  smb="$(awk -v b="${sb:-0}" 'BEGIN{printf "%.1f", b/1048576}')"
+  printf '{"dev":"%s","qdisc":"%s","htb":%s,"clsact":%s,"dropped":%s,"overlimits":%s,"sent_mb":%s}' "$d" "$qtype" "$htb_r" "$cls" "${sd:-0}" "${so:-0}" "$smb"
 }
 
 json_esc() {
@@ -371,12 +422,13 @@ do_status() {
     profs="$(awk -F'\t' 'NF>=3{s=(NF>=4?$4:""); gsub(/\\/,"\\\\",s); gsub(/"/,"\\\"",s); printf "%s{\"rate\":%s,\"bssid\":\"%s\",\"band\":\"%s\",\"ssid\":\"%s\"}",(n++?",":""),$1,$2,$3,s}' "$PROFILES")"
   fi
   [ -r "$RUN/adaptive_state" ] && read -r astate < "$RUN/adaptive_state" 2>/dev/null
-  printf '{"ver":"%s","mode":"%s","adaptive":"%s","cell_rate":"%s","watch_pid":%s,"ipmon_pid":%s,"adapt_pid":%s,"adapt_state":"%s","ssid":"%s","bssid":"%s","band":"%s","freq":%s,"ssid_rate":"%s","wlan0":%s,"cell":[%s],"profiles":[%s]}\n' \
-    "$VER" "$m" "$adap" "$cr" "$wp" "$ipm" "$ap" "$(json_esc "$astate")" "$(json_esc "$CUR_SSID")" "$CUR_BSSID" "$CUR_BAND" "$CUR_FREQ" "$sr" "$wj" "$cj" "$profs"
+  audit_read_stats
+  printf '{"ver":"%s","mode":"%s","adaptive":"%s","cell_rate":"%s","watch_pid":%s,"ipmon_pid":%s,"adapt_pid":%s,"adapt_state":"%s","ssid":"%s","bssid":"%s","band":"%s","freq":%s,"ssid_rate":"%s","wlan0":%s,"cell":[%s],"profiles":[%s],"audit":{"ok":%s,"flat":%s,"revert":%s,"expand":%s,"sessions":%s}}\n' \
+    "$VER" "$m" "$adap" "$cr" "$wp" "$ipm" "$ap" "$(json_esc "$astate")" "$(json_esc "$CUR_SSID")" "$CUR_BSSID" "$CUR_BAND" "$CUR_FREQ" "$sr" "$wj" "$cj" "$profs" "$A_OK" "$A_FLAT" "$A_REV" "$A_EXP" "$A_SESS"
 }
 
 do_report() {
-  local m adap cr wp ap sr cells d astate="" wr_cur cr_cur
+  local m adap cr wp ap sr cells d astate="" wr_cur cr_cur st sb sp sd so smb
   m="$(get_mode)"; adap="$(get_adaptive)"; cr="$(get_cell_rate)"
   wp="$(is_pid_match "$RUN/watch.pid" "watch_link.sh")"
   ap="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"
@@ -384,6 +436,7 @@ do_report() {
   get_cur_wifi_info || true
   sr=""; [ -n "$CUR_BSSID" ] && sr="$(lookup_bssid_rate "$CUR_BSSID" "$CUR_BAND" 2>/dev/null || true)"
   [ -r "$RUN/adaptive_state" ] && read -r astate < "$RUN/adaptive_state" 2>/dev/null
+  audit_read_stats
   echo "[1] 运行与感知:"
   echo "  * 版本: $VER (HTB+FQ 底座 · 仅管上行 TX · 0 sysctl 改动)"
   echo "  * 模式: $m | 蜂窝预设: $cr | 自适应实验开关: $adap"
@@ -396,27 +449,40 @@ do_report() {
   [ -n "$astate" ] && echo "  * 自适应状态: $astate"
   echo ""
   echo "[2] 接口队列:"
-  wr_cur="$(cur_htb_rate wlan0)"; [ -z "$wr_cur" ] && wr_cur="off"
-  [ -d /sys/class/net/wlan0 ] && echo "  * wlan0: $(qdisc_root_line wlan0) | htb=${wr_cur}M | clsact=$(clsact_count wlan0)"
+  wr_cur="$(cur_htb_rate wlan0)"; [ -n "$wr_cur" ] && wr_cur="${wr_cur}M" || wr_cur="off"
+  if [ -d /sys/class/net/wlan0 ]; then
+    st="$(tc_qdisc_stats wlan0)"; read -r sb sp sd so <<EOF
+$st
+EOF
+    smb="$(awk -v b="${sb:-0}" 'BEGIN{printf "%.1f", b/1048576}')"
+    echo "  * wlan0: $(qdisc_root_line wlan0) | htb=${wr_cur} | sent=${smb}MB ov=${so:-0} drop=${sd:-0} | clsact=$(clsact_count wlan0)"
+  fi
   cells="$(detect_cell_ifaces)"
   [ -z "$cells" ] && [ -d /sys/class/net/rmnet_data0 ] && cells="rmnet_data0"
   for d in $cells; do
-    cr_cur="$(cur_htb_rate "$d")"; [ -z "$cr_cur" ] && cr_cur="off"
-    echo "  * $d: $(qdisc_root_line "$d") | htb=${cr_cur}M | clsact=$(clsact_count "$d")"
+    cr_cur="$(cur_htb_rate "$d")"; [ -n "$cr_cur" ] && cr_cur="${cr_cur}M" || cr_cur="off"
+    st="$(tc_qdisc_stats "$d")"; read -r sb sp sd so <<EOF
+$st
+EOF
+    smb="$(awk -v b="${sb:-0}" 'BEGIN{printf "%.1f", b/1048576}')"
+    echo "  * $d: $(qdisc_root_line "$d") | htb=${cr_cur} | sent=${smb}MB ov=${so:-0} drop=${sd:-0} | clsact=$(clsact_count "$d")"
   done
+  echo ""
+  echo "[3] 优化效果审计 (零额外功耗 · 事件搭便车):"
+  echo "  * 累计 HTB 会话: $A_SESS | 降延迟生效: $A_OK | 持平: $A_FLAT | 扩容: $A_EXP | 止损回退: $A_REV"
 }
 
 case "$1" in
   start)
     acquire_lock || exit 0
-    do_sync
+    do_sync boot
     release_lock
     start_watcher
     start_adaptive
     ;;
   sync)
     acquire_lock || exit 0
-    do_sync
+    do_sync sync
     ;;
   stop|restore)
     stop_daemons
@@ -435,7 +501,7 @@ case "$1" in
   restart)
     stop_daemons
     acquire_lock || exit 0
-    do_sync
+    do_sync boot
     release_lock
     start_watcher
     start_adaptive
@@ -447,8 +513,11 @@ case "$1" in
     do_report
     ;;
   logs)
-    echo "=== 事件与自适应日志 (最新 25 条) ==="
-    [ -s "$LOGF" ] && tail -n 25 "$LOGF" || echo "(暂无)"
+    echo "=== 优化效果审计日志 (最新 20 条) ==="
+    [ -s "$AUDITF" ] && tail -n 20 "$AUDITF" || echo "(暂无 — HTB 会话结束或自适应调速后自动生成)"
+    echo ""
+    echo "=== 事件与自适应日志 (最新 20 条) ==="
+    [ -s "$LOGF" ] && tail -n 20 "$LOGF" || echo "(暂无)"
     ;;
   set_mode)
     case "$2" in
@@ -458,10 +527,10 @@ case "$1" in
         if [ "$2" = "observe" ]; then
           stop_adaptive_only
           acquire_lock || exit 0
-          do_sync
+          do_sync boot
         else
           acquire_lock || exit 0
-          do_sync
+          do_sync boot
           release_lock
           start_watcher
           start_adaptive
@@ -478,10 +547,10 @@ case "$1" in
         if [ "$2" = "off" ]; then
           stop_adaptive_only
           acquire_lock || exit 0
-          do_sync
+          do_sync boot
         else
           acquire_lock || exit 0
-          do_sync
+          do_sync boot
           release_lock
           start_adaptive
         fi

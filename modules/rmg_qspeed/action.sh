@@ -16,7 +16,7 @@ RUN="$MODDIR/run"
 mkdir -p "$RUN" 2>/dev/null
 
 _VER=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
-_VER="${_VER:-v0.2.0}"
+_VER="${_VER:-v0.2.1}"
 
 echo "=========================================="
 echo "  RMG QSpeed ${_VER} (HTB+FQ) 体检与同步"
@@ -32,6 +32,14 @@ else
 fi
 
 /system/bin/sh "$MODDIR/scripts/qspeed.sh" report
+
+echo ""
+echo "[审计日志 (最新 6 条)]:"
+if [ -s "$RUN/audit.log" ]; then
+  tail -n 6 "$RUN/audit.log" | sed 's/^/  /'
+else
+  echo "  (暂无审计记录 — HTB 激活/释放或自适应调速后自动生成)"
+fi
 
 echo ""
 echo "[最近事件 (最新 6 条)]:"

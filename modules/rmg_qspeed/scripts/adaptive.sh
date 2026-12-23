@@ -1,12 +1,12 @@
 #!/system/bin/sh
-# RMG QSpeed v0.2.0 — 加固版被动自适应实验控制器 (默认关闭)
-# 修复审计全部 P0/P1 缺陷：
+# RMG QSpeed v0.2.1 — 加固版被动自适应实验控制器 (默认关闭)
+# 修复审计全部 P0/P1 缺陷 + 实机缺陷：
 #   1. 共用 qspeed_lib.sh 的 LOCKD 原子锁 + apply_htb_fq/restore_iface（零重复、零竞态）；
-#   2. 严格门控：仅在【亮屏 或 热点 swlan0 在线】时采样；息屏无热点自动释放未锁定 HTB 并休眠 30s（零 ping、零 tc fork）；
+#   2. 严格门控：使用 dumpsys power 权威判定【亮屏 或 热点 swlan0 在线】（修复 S23U panel/brightness 恒为 0 误判息屏）；
 #   3. 严格保护 is_pinned：固定档案/档位下绝不改写速率；
 #   4. 使用单调时钟 /proc/uptime（免疫 NTP 校时与休眠墙钟跳变）；
-#   5. 3 样本中位数 RTT + 慢上浮 base_rtt（基站切换不死锁）+ 止损回退（压速 2 次无改善 -> 立即撤回原生并冷却 300s）；
-#   6. 支持 IPv4 -> IPv6 (2400:3200::1) 探测回退。
+#   5. 3 样本中位数 RTT + 慢上浮 base_rtt + 止损回退（压速 2 次无改善 -> 立即撤回原生并冷却 300s）；
+#   6. 零额外 ping 审计：借用下一轮自然 RTT 采样验证 thicken 是否真降延迟（AUDIT_OK/FLAT/REVERT/EXPAND）。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
   export _QSP_MKSH=1
@@ -38,20 +38,37 @@ if [ -r "$RUN/adaptive.pid" ]; then
     ;;
   esac
 fi
+umask 0022
 echo "$$" > "$RUN/adaptive.pid"
+rm -f "$RUN/adap_dead_warned" 2>/dev/null
 
+_EXIT_REASON="signal"
 cleanup() {
+  local r="${1:-$_EXIT_REASON}"
+  trap - INT TERM EXIT
   release_lock
   rm -f "$RUN/adaptive.pid" 2>/dev/null
+  if [ "$r" = "signal" ]; then
+    log_audit "ADAPT_EXIT reason=signal pid=$$"
+  fi
   exit 0
 }
-trap cleanup INT TERM EXIT
+trap 'cleanup signal' INT TERM EXIT
 
+# S23U Android 16 实测：panel/brightness 恒为 0，panel0-backlight/brightness 息屏仍非零、actual_brightness 恒 0；
+# dumpsys power 仅 ~50ms，是唯一权威亮屏判定（默认 adaptive=off 时此脚本根本不运行，零开销）。
 screen_on() {
-  local b=""
-  [ -r /sys/class/backlight/panel/brightness ] && read -r b < /sys/class/backlight/panel/brightness 2>/dev/null
-  [ -z "$b" ] && [ -r /sys/class/backlight/panel0-backlight/brightness ] && read -r b < /sys/class/backlight/panel0-backlight/brightness 2>/dev/null
-  case "$b" in ''|0) return 1 ;; *) return 0 ;; esac
+  local pwr=""
+  pwr="$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|mHoldingDisplaySuspendBlocker=' | head -n 4)"
+  [ -z "$pwr" ] && return 1
+  case "$pwr" in
+    *"mWakefulness=Awake"*"mHoldingDisplaySuspendBlocker=true"*|*"mHoldingDisplaySuspendBlocker=true"*"mWakefulness=Awake"*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 hotspot_up() {
@@ -113,7 +130,7 @@ safe_set_htb() {
     release_lock
     return 1
   fi
-  if apply_htb_fq "$dev" "$cap"; then
+  if apply_htb_fq "$dev" "$cap" "adaptive"; then
     htb_flag_set "$dev" 1
     rc=0
   fi
@@ -145,13 +162,18 @@ high_hit=0
 last_change=0
 tighten_tries=0
 rtt_before_tighten=-1
+verify_pending=0
+verify_cap=0
+verify_rtt_before=-1
+verify_tx=0
+verify_ov_before=0
 cooldown_until=0
 state_note="idle"
 
 while true; do
-  [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] && cleanup
-  [ "$(get_mode)" = "observe" ] && cleanup
-  [ "$(get_adaptive)" != "on" ] && cleanup
+  [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] && cleanup "disabled"
+  [ "$(get_mode)" = "observe" ] && cleanup "observe"
+  [ "$(get_adaptive)" != "on" ] && cleanup "manual_off"
 
   # 门控 1：息屏且无热点 -> 彻底零采样休眠（未锁定则先释放 HTB）
   if ! screen_on && ! hotspot_up; then
@@ -163,6 +185,7 @@ while true; do
     base_rtt=-1
     low_idle_s=0
     tighten_tries=0
+    verify_pending=0
     sleep 30
     continue
   fi
@@ -206,8 +229,10 @@ while true; do
     high_hit=0
     tighten_tries=0
     rtt_before_tighten=-1
+    verify_pending=0
     cooldown_until=0
     state_note="init"
+    printf '%s 0 0 -1 init\n' "$dev" > "$RUN/adaptive_state" 2>/dev/null
     sleep 4
     continue
   fi
@@ -232,6 +257,7 @@ while true; do
     high_hit=0
     tighten_tries=0
     rtt_before_tighten=-1
+    verify_pending=0
     low_idle_s=$(( low_idle_s + dt ))
     if htb_flag_get "$dev" && [ "$low_idle_s" -ge 45 ]; then
       safe_restore_dev "$dev" && log_ev "ADAPT $dev 空闲 ${low_idle_s}s，自动释放回原生 mq 0:"
@@ -263,6 +289,26 @@ while true; do
     base_rtt=$(( base_rtt + 1 ))
   fi
 
+  # 零额外 ping 审计：借用上一轮 tighten 后的自然 RTT 采样验证是否真正降低延迟
+  if [ "$verify_pending" = "1" ] && [ -n "$cur_cap" ]; then
+    _st="$(tc_qdisc_stats "$dev")"
+    read -r _vb _vp _vd _vo <<EOF
+$_st
+EOF
+    _rd=$(( verify_rtt_before - rtt ))
+    _od=$(( ${_vo:-0} - verify_ov_before ))
+    [ "$_od" -lt 0 ] && _od=0
+    if [ "$_rd" -ge 10 ] || [ "$rtt" -le $(( base_rtt + 12 )) ]; then
+      audit_bump ok
+      log_audit "AUDIT_OK $dev cap=${verify_cap}M RTT ${verify_rtt_before}->${rtt}ms (delta=${_rd}ms) tx=${verify_tx}->${mbps}M ov+${_od} drop=${_vd:-0}"
+      log_ev "AUDIT_OK $dev ${verify_cap}M 生效: RTT ${verify_rtt_before}->${rtt}ms (ov+${_od} drop=${_vd:-0})"
+    else
+      audit_bump flat
+      log_audit "AUDIT_FLAT $dev cap=${verify_cap}M RTT ${verify_rtt_before}->${rtt}ms (delta=${_rd}ms) tx=${verify_tx}->${mbps}M ov+${_od} drop=${_vd:-0}"
+    fi
+    verify_pending=0
+  fi
+
   # 恶劣空口保护（基线 > 120ms，如 2.4GHz 严重拥堵）
   if [ "$base_rtt" -gt 120 ]; then
     if htb_flag_get "$dev"; then
@@ -270,6 +316,8 @@ while true; do
     fi
     cooldown_until=$(( now + 300 ))
     state_note="noisy_backoff"
+    verify_pending=0
+    log_audit "AUDIT_NOISY $dev base_rtt=${base_rtt}ms 回退原生并冷却 300s"
     log_ev "ADAPT $dev 基线延迟过高 (${base_rtt}ms)，回退原生并冷却 300s"
     printf '%s %s 0 %s %s\n' "$dev" "$mbps" "$base_rtt" "$state_note" > "$RUN/adaptive_state" 2>/dev/null
     sleep 10
@@ -290,9 +338,12 @@ while true; do
         safe_restore_dev "$dev"
         cooldown_until=$(( now + 300 ))
         state_note="abort_backoff"
+        audit_bump revert
+        log_audit "AUDIT_REVERT $dev 连续收紧2次无改善 RTT ${rtt_before_tighten}->${rtt}ms 已撤回原生并冷却 300s"
         log_ev "ADAPT $dev 止损回退：连续收紧 2 次 RTT 无明显改善 (${rtt_before_tighten}->${rtt}ms)，冷却 300s"
         tighten_tries=0
         rtt_before_tighten=-1
+        verify_pending=0
         printf '%s %s 0 %s %s\n' "$dev" "$mbps" "$base_rtt" "$state_note" > "$RUN/adaptive_state" 2>/dev/null
         sleep 10
         continue
@@ -311,6 +362,15 @@ while true; do
     if [ "$need" = "1" ]; then
       [ "$tighten_tries" -eq 0 ] && rtt_before_tighten="$rtt"
       if safe_set_htb "$dev" "$target_cap"; then
+        _st0="$(tc_qdisc_stats "$dev")"
+        read -r _b0 _p0 _d0 _o0 <<EOF
+$_st0
+EOF
+        verify_pending=1
+        verify_cap="$target_cap"
+        verify_rtt_before="$rtt"
+        verify_tx="$mbps"
+        verify_ov_before="${_o0:-0}"
         last_change="$now"
         tighten_tries=$(( tighten_tries + 1 ))
         cur_cap="$target_cap"
@@ -332,6 +392,8 @@ while true; do
         high_hit=0
         cur_cap="$next_cap"
         state_note="expand"
+        audit_bump expand
+        log_audit "AUDIT_EXPAND $dev 扩容->${next_cap}M tx=${mbps}M medRtt=${rtt}ms base=${base_rtt}ms"
         log_ev "ADAPT $dev 健康扩容 -> ${next_cap}M (tx=${mbps}M medRtt=${rtt}ms base=${base_rtt}ms)"
       fi
     fi

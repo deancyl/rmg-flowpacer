@@ -38,7 +38,7 @@ details.card summary::-webkit-details-marker{display:none}
 </style>
 </head>
 <body>
-<div class="hdr"><h1>RMG QSpeed · HTB+FQ</h1><span class="ver" id="ui_ver">v0.2.0</span></div>
+<div class="hdr"><h1>RMG QSpeed · HTB+FQ</h1><span class="ver" id="ui_ver">v0.2.1</span></div>
 
 <div class="card">
   <div class="card-hdr"><h2>实时运行状态</h2><span id="d_tags"></span></div>
@@ -47,6 +47,7 @@ details.card summary::-webkit-details-marker{display:none}
   <div class="row"><span>Wi-Fi</span><b id="m_wlan">--</b></div>
   <div class="row"><span>蜂窝</span><b id="m_cell">--</b></div>
   <div class="row"><span>当前网络</span><b id="m_wifi">--</b></div>
+  <div class="row"><span>优化审计</span><b id="m_audit">--</b></div>
 </div>
 
 <div class="card">
@@ -78,8 +79,8 @@ details.card summary::-webkit-details-marker{display:none}
 </div>
 
 <details id="log_det" class="card" ontoggle="if(this.open&&!logLoaded)loadLogs()">
-  <summary><span>事件与自适应日志 (按需加载)</span><button id="b_log" class="btn-ac btn-sm" onclick="event.stopPropagation();loadLogs()">刷新</button></summary>
-  <div id="panel_log" class="log" style="margin-top:7px">展开查看网络切换与 HTB+FQ 调速记录…</div>
+  <summary><span>审计与事件日志 (零轮询按需加载)</span><button id="b_log" class="btn-ac btn-sm" onclick="event.stopPropagation();loadLogs()">刷新</button></summary>
+  <div id="panel_log" class="log" style="margin-top:7px">展开查看网络切换、HTB+FQ 会话统计与 RTT 改善审计…</div>
 </details>
 
 <div class="card">
@@ -110,7 +111,7 @@ function badge(txt,cls){return '<span class="badge '+cls+'">'+esc(txt)+'</span>'
 function fmtIf(x){
   if(!x)return badge('无','b-mut');
   var active=x.htb>0;
-  var txt=x.dev+' '+(active?('HTB '+x.htb+'M+FQ'):x.qdisc)+' cls:'+x.clsact;
+  var txt=x.dev+' '+(active?('HTB '+x.htb+'M+FQ'):x.qdisc)+' ov:'+(x.overlimits||0)+' d:'+x.dropped+' cls:'+x.clsact;
   return badge(txt,active?'b-info':'b-ok');
 }
 function fmtAdapt(st){
@@ -121,7 +122,7 @@ function fmtAdapt(st){
 }
 function render(s){
   cur=s;
-  $('ui_ver').textContent=s.ver||'v0.2.0';
+  $('ui_ver').textContent=s.ver||'v0.2.1';
   var tags='';
   tags+=s.watch_pid>0?badge('感知:'+s.watch_pid,'b-ok'):badge('感知关','b-mut');
   tags+=' '+(s.adapt_pid>0?badge('自适:'+s.adapt_pid,'b-info'):badge('自适关','b-mut'));
@@ -139,6 +140,9 @@ function render(s){
   }else{
     $('m_wifi').innerHTML=badge('未连接','b-mut');
   }
+  var a=s.audit||{};
+  var as='会话:'+(a.sessions||0)+' 生效:'+(a.ok||0)+' 持平:'+(a.flat||0)+' 回退:'+(a.revert||0);
+  $('m_audit').innerHTML=badge(as,(a.ok||0)>0?'b-ok':'b-mut');
   var cr=s.cell_rate||'off';
   ['off','20','45','80'].forEach(function(k){$('cr_'+k).className=(cr===k?'sel':'');});
   var ps=s.profiles||[];
