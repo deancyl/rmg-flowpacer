@@ -121,6 +121,67 @@ uptime_s() {
   awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0
 }
 
+qsp_pid_starttime() {
+  [ -r "/proc/$1/stat" ] && awk '{sub(/^[0-9]+ \(.*\) /,""); print $20}' "/proc/$1/stat" 2>/dev/null
+}
+
+qsp_write_pidfile() {
+  local pf="$1" p="$2" st=""
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  st=$(qsp_pid_starttime "$p")
+  if [ -n "$st" ]; then
+    echo "${p}:${st}" > "$pf" 2>/dev/null
+  else
+    echo "$p" > "$pf" 2>/dev/null
+  fi
+}
+
+qsp_alive_pidfile() {
+  local pf="$1" pat="$2" raw="" p="" rec="" cur=""
+  [ -r "$pf" ] || return 1
+  IFS= read -r raw < "$pf" 2>/dev/null
+  [ -n "$raw" ] || return 1
+  p="${raw%%:*}"
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$p/cmdline" ] || return 1
+  grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null || return 1
+  case "$raw" in
+    *:*)
+      rec="${raw#*:}"
+      cur=$(qsp_pid_starttime "$p")
+      [ -n "$rec" ] && [ "$cur" = "$rec" ] || return 1
+      ;;
+  esac
+  echo "$p"
+  return 0
+}
+
+qsp_matches_script() {
+  local pid="$1" script="$2" res="" a="" b=""
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  res=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | awk 'NR==1{a=$0} NR==2{b=$0; exit} END{print a "\t" b}')
+  a="${res%%	*}"; b="${res#*	}"; [ "$b" = "$res" ] && b=""
+  case "$a" in
+    sh|*/sh|mksh|*/mksh|bash|*/bash) ;;
+    *) return 1 ;;
+  esac
+  case "$b" in
+    "$MODDIR/scripts/$script"|*/rmg_qspeed/scripts/"$script") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+qsp_kill_verified_script() {
+  local script="$1" d="" p=""
+  for d in /proc/[0-9]*; do
+    p="${d##*/}"
+    [ "$p" = "$$" ] || [ "$p" = "${PPID:-0}" ] && continue
+    if qsp_matches_script "$p" "$script"; then
+      kill_verified "$p" "$script"
+    fi
+  done
+}
+
 # 共享原子锁：qspeed.sh 与 adaptive.sh 共用，杜绝 tc 并发竞态
 _LOCK_HELD=0
 acquire_lock() {
@@ -281,6 +342,12 @@ apply_htb_fq() {
             && ok_chg=1
         fi
         if [ "$ok_chg" = "1" ]; then
+          local _ss0="" _sr0="" _ssrc=""
+          if [ -r "$RUN/htb_sess_${d}" ]; then
+            read -r _ss0 _sr0 _ssrc < "$RUN/htb_sess_${d}" 2>/dev/null
+          fi
+          case "$_ss0" in ''|*[!0-9]*) _ss0="$(uptime_s)" ;; esac
+          printf '%s %s %s\n' "$_ss0" "$rate" "${_ssrc:-$src}" > "$RUN/htb_sess_${d}" 2>/dev/null
           log_ev "已调整 $d 双类HTB+FQ: ${cur_r:-?}M->${rate}M (1:10=${HTB_HI}M 1:20=${HTB_LO}M ${src})"
           return 0
         fi

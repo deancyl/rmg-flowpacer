@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed v0.3.0 — 双类 HTB+u32+FQ 塑形底座（BSSID+频段档案 + 零功耗 hi_pkt 审计 + 双并发 Wi-Fi 校准）
+# RMG QSpeed v0.3.1 — 双类 HTB+u32+FQ 塑形底座（BSSID+频段档案 + 零功耗 hi_pkt 审计 + 双并发 Wi-Fi 校准）
 # 零 fq_codel 丢包、零 sysctl 改动、不触碰 /system /vendor /product、clsact BPF、tun0、swlan0、IMS PDN。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
@@ -11,7 +11,7 @@ case ":$PATH:" in
   *) [ -d /data/adb/ksu/bin ] && export PATH="$PATH:/data/adb/ksu/bin" ;;
 esac
 
-VER="v0.3.0"
+VER="v0.3.1"
 umask 0022
 MODDIR="${0%/*}/.."
 case "$MODDIR" in
@@ -74,19 +74,10 @@ del_bssid_profile() {
 }
 
 detect_cell_ifaces() {
+  # 仅解析 NetworkAgentInfo{ 自身行，避免下方子 NetworkRequest 行的 Capabilities: IMS 误污染状态机
   dumpsys connectivity 2>/dev/null | awk '
-    /NetworkAgentInfo\{/ {
-      if (iface ~ /^rmnet_data[0-9]+$/ && is_cell && has_net && !has_ims) print iface
-      iface=""; is_cell=0; has_net=0; has_ims=0
-    }
-    /InterfaceName: / {
-      if (match($0, /InterfaceName: [a-zA-Z0-9_]+/)) iface=substr($0, RSTART+15, RLENGTH-15)
-    }
-    /Transports:/ && /CELLULAR/ { is_cell=1 }
-    /Capabilities:/ && /INTERNET/ { has_net=1 }
-    /Capabilities:/ && /IMS/ { has_ims=1 }
-    END {
-      if (iface ~ /^rmnet_data[0-9]+$/ && is_cell && has_net && !has_ims) print iface
+    /NetworkAgentInfo\{/ && /InterfaceName: rmnet_data[0-9]+/ && /Transports:.*CELLULAR/ && /Capabilities:.*INTERNET/ && !/Capabilities:[^]]*IMS/ {
+      if (match($0, /InterfaceName: rmnet_data[0-9]+/)) print substr($0, RSTART+15, RLENGTH-15)
     }
   ' | sort -u
 }
@@ -239,14 +230,7 @@ do_sync() {
 }
 
 is_pid_match() {
-  local pf="$1" pat="$2" p=""
-  [ -r "$pf" ] || return 1
-  read -r p < "$pf" 2>/dev/null
-  case "$p" in ''|*[!0-9]*) return 1 ;; esac
-  [ -r "/proc/$p/cmdline" ] || return 1
-  grep -q "$pat" "/proc/$p/cmdline" 2>/dev/null || return 1
-  echo "$p"
-  return 0
+  qsp_alive_pidfile "$1" "$2"
 }
 
 kill_verified() {
@@ -272,11 +256,9 @@ stop_daemons() {
     [ -n "$p" ] && kill_verified "$p" "$pat"
     rm -f "$RUN/${pair%%:*}" 2>/dev/null
   done
-  # 兜底清理孤儿进程（严格校验 cmdline）
-  for pat in "rmg_qspeed/scripts/watch_link.sh" "rmg_qspeed/scripts/adaptive.sh"; do
-    for p in $(pgrep -f "$pat" 2>/dev/null); do
-      [ "$p" != "$$" ] && kill_verified "$p" "$pat"
-    done
+  # 兜底清理孤儿进程（v0.3.1: 按 NUL 分隔 argv[0]/argv[1] 精确校验，根治 pgrep -f 误杀）
+  for _sc in "watch_link.sh" "adaptive.sh"; do
+    qsp_kill_verified_script "$_sc"
   done
   rm -f "$RUN/link.fifo" "$RUN/adap_dead_warned" 2>/dev/null
 }
@@ -321,9 +303,7 @@ stop_adaptive_only() {
   p="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"
   [ -n "$p" ] && kill_verified "$p" "adaptive.sh"
   rm -f "$RUN/adaptive.pid" "$RUN/adap_dead_warned" 2>/dev/null
-  for p in $(pgrep -f "rmg_qspeed/scripts/adaptive.sh" 2>/dev/null); do
-    [ "$p" != "$$" ] && kill_verified "$p" "rmg_qspeed/scripts/adaptive.sh"
-  done
+  qsp_kill_verified_script "adaptive.sh"
 }
 
 calibrate_dev() {

@@ -38,7 +38,7 @@ details.card summary::-webkit-details-marker{display:none}
 </style>
 </head>
 <body>
-<div class="hdr"><h1>RMG QSpeed · HTB双类+FQ</h1><span class="ver" id="ui_ver">v0.3.0</span></div>
+<div class="hdr"><h1>RMG QSpeed · HTB双类+FQ</h1><span class="ver" id="ui_ver">v0.3.1</span></div>
 
 <div class="card">
   <div class="card-hdr"><h2>实时运行状态</h2><span id="d_tags"></span></div>
@@ -122,7 +122,7 @@ function fmtAdapt(st){
 }
 function render(s){
   cur=s;
-  $('ui_ver').textContent=s.ver||'v0.3.0';
+  $('ui_ver').textContent=s.ver||'v0.3.1';
   var tags='';
   tags+=s.watch_pid>0?badge('感知:'+s.watch_pid,'b-ok'):badge('感知关','b-mut');
   tags+=' '+(s.adapt_pid>0?badge('自适:'+s.adapt_pid,'b-info'):badge('自适关','b-mut'));

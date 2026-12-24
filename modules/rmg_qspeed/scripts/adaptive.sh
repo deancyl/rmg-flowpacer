@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed v0.3.0 — 加固版被动自适应实验控制器 (默认关闭)
+# RMG QSpeed v0.3.1 — 加固版被动自适应实验控制器 (默认关闭)
 # 修复审计全部 P0/P1 缺陷 + 实机缺陷：
 #   1. 共用 qspeed_lib.sh 的 LOCKD 原子锁 + apply_htb_fq/restore_iface（零重复、零竞态）；
 #   2. 严格门控：使用 dumpsys power 权威判定【亮屏 或 热点 swlan0 在线】（修复 S23U panel/brightness 恒为 0 误判息屏）；
@@ -28,18 +28,12 @@ esac
 PING_BIN="/system/bin/ping"; [ -x "$PING_BIN" ] || PING_BIN="ping"
 PING6_BIN="/system/bin/ping6"; [ -x "$PING6_BIN" ] || PING6_BIN=""
 
-# 单例自检
-if [ -r "$RUN/adaptive.pid" ]; then
-  read -r _old < "$RUN/adaptive.pid" 2>/dev/null
-  case "$_old" in ''|*[!0-9]*) ;; *)
-    if [ "$_old" != "$$" ] && [ -r "/proc/$_old/cmdline" ] && grep -q "adaptive.sh" "/proc/$_old/cmdline" 2>/dev/null; then
-      exit 0
-    fi
-    ;;
-  esac
+# 单例自检（v0.3.1: pid:starttime 防 PID 复用）
+if qsp_alive_pidfile "$RUN/adaptive.pid" "adaptive.sh" >/dev/null; then
+  exit 0
 fi
 umask 0022
-echo "$$" > "$RUN/adaptive.pid"
+qsp_write_pidfile "$RUN/adaptive.pid" "$$"
 rm -f "$RUN/adap_dead_warned" 2>/dev/null
 
 _EXIT_REASON="signal"
@@ -334,13 +328,15 @@ EOF
     # 止损回退：已连续收紧 2 次，RTT 仍未改善 >= max(10ms, 20%) -> 非本机队列瓶颈，撤回并冷却 300s
     if [ "$tighten_tries" -ge 2 ] && [ "$rtt_before_tighten" -gt 0 ]; then
       improve=$(( rtt_before_tighten - rtt ))
-      if [ "$improve" -lt 10 ]; then
+      min_imp=$(( rtt_before_tighten * 20 / 100 ))
+      [ "$min_imp" -lt 10 ] && min_imp=10
+      if [ "$improve" -lt "$min_imp" ]; then
         safe_restore_dev "$dev"
         cooldown_until=$(( now + 300 ))
         state_note="abort_backoff"
         audit_bump revert
-        log_audit "AUDIT_REVERT $dev 连续收紧2次无改善 RTT ${rtt_before_tighten}->${rtt}ms 已撤回原生并冷却 300s"
-        log_ev "ADAPT $dev 止损回退：连续收紧 2 次 RTT 无明显改善 (${rtt_before_tighten}->${rtt}ms)，冷却 300s"
+        log_audit "AUDIT_REVERT $dev 连续收紧2次无改善 RTT ${rtt_before_tighten}->${rtt}ms (imp=${improve}<${min_imp}ms) 已撤回原生并冷却 300s"
+        log_ev "ADAPT $dev 止损回退：连续收紧 2 次 RTT 无明显改善 (${rtt_before_tighten}->${rtt}ms, 需>=${min_imp}ms)，冷却 300s"
         tighten_tries=0
         rtt_before_tighten=-1
         verify_pending=0
