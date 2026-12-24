@@ -157,10 +157,17 @@ qsp_alive_pidfile() {
 }
 
 qsp_matches_script() {
-  local pid="$1" script="$2" res="" a="" b=""
+  local pid="$1" script="$2" raw="" a="" b="" n=0 tok=""
   [ -r "/proc/$pid/cmdline" ] || return 1
-  res=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | awk 'NR==1{a=$0} NR==2{b=$0; exit} END{print a "\t" b}')
-  a="${res%%	*}"; b="${res#*	}"; [ "$b" = "$res" ] && b=""
+  raw=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+  while IFS= read -r tok; do
+    n=$(( n + 1 ))
+    if [ "$n" -eq 1 ]; then a="$tok"
+    elif [ "$n" -eq 2 ]; then b="$tok"; break
+    fi
+  done <<EOF
+$raw
+EOF
   case "$a" in
     sh|*/sh|mksh|*/mksh|bash|*/bash) ;;
     *) return 1 ;;
@@ -172,9 +179,9 @@ qsp_matches_script() {
 }
 
 qsp_kill_verified_script() {
-  local script="$1" d="" p=""
-  for d in /proc/[0-9]*; do
-    p="${d##*/}"
+  local script="$1" cands="" p=""
+  cands=$(ps -A -o PID,ARGS 2>/dev/null | awk -v pat="$script" 'index($0, pat) && $1 ~ /^[0-9]+$/ {print $1}')
+  for p in $cands; do
     [ "$p" = "$$" ] || [ "$p" = "${PPID:-0}" ] && continue
     if qsp_matches_script "$p" "$script"; then
       kill_verified "$p" "$script"
