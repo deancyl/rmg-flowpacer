@@ -3,22 +3,28 @@
 > 面向 Android / KernelSU 的**零轮询、事件驱动上行（TX）流量节奏塑形模块**（基于 Linux 内核原生 `HTB + u32 + FQ`）。
 > 首发验证机型：Samsung Galaxy S23 Ultra（`SM-S9180`，Android 16 / One UI 8.5，KernelSU `v3.3.2` 临时 Root，内核 `5.15.189`）。
 
-> **命名说明**：本仓库使用原创名称 **`RMG FlowPacer`**（`rmg-flowpacer`），避免与已有商业软件/游戏商标混淆。为确保旧版安装用户可**无缝覆盖升级**而不变成两个模块，当前安装包内部模块目录与 `module.prop` 的 `id` 暂保持为 **`rmg_qspeed`**（后续大版本如迁移再另行说明）。
+> **命名说明**：本仓库使用原创名称 **`RMG FlowPacer`**（`rmg-flowpacer`），避免与已有商业软件/游戏商标混淆。自 **`v0.4.0`** 起，设备端模块展示名、卡片描述、WebUI 与体检输出已全链路统一为 **`RMG FlowPacer`**；为确保旧版用户可**原地无缝热升级**而不变成两个模块，内部模块目录与 `module.prop` 的 `id` 继续保持为 **`rmg_qspeed`**。
 
 ---
 
 ## 核心特性
 
 - **双类 `HTB + u32 + FQ` 纯协议优先级（不挑 App）**
-  - 父桶 `1:1` 共享总上行上限 `CAP`，子桶 `1:10`（`prio 1`，保底 `25%` / 可借用 `100%`）与 `1:20`（`prio 2`，保底 `75%` / 可借用 `100%`）各自挂载 `fq`。
-  - 通过内核 `u32` 纯协议规则将 **ICMP / ICMPv6、UDP/UDPv6:53（DNS）、`<64B` 纯 TCP ACK/控制小包、SYN/FIN/RST** 送入 `1:10` 抢先发出，大包上传流走 `1:20`。
+  - 父桶 `1:1` 共享总上行上限 `CAP`（`class add/change` 均显式下发钳制 `quantum` `1514..60000`），子桶 `1:10`（`prio 1`，保底 `25%` / 可借用 `100%`）与 `1:20`（`prio 2`，保底 `75%` / 可借用 `100%`）各自挂载 `fq`。
+  - 通过 **13 条**内核 `u32` 纯协议规则（`ip` `pref 1/2` 与 `ipv6` `pref 3/4` 严格隔离）将 **ICMP / ICMPv6、UDP/TCP 53（DNS）、TCP 853（DoT）、IPv4 `<128B` / IPv6 payload `<64B` 控制小包（覆盖带 TS+SACK 的 TCP ACK）、SYN/FIN/RST** 送入 `1:10` 抢先发出，大包上传流走 `1:20`（**严禁**将 UDP 443 全局提优以免 HTTP/3 大上传打爆高优桶）。
   - **零 `iptables mangle`、零 App 白名单、零 `sysctl` 改动**，不与 Clash / `rmg_netguard` / AdGuardHome 抢规则。
-- **零轮询事件驱动感知**
-  - `watch_link.sh` 阻塞在 `ip -o monitor link` FIFO 上，平时 CPU 占用接近 `0%`。
-  - 按 **`BSSID + 频段`（`2g` / `5g` / `6g`）** 精确记忆 Wi-Fi 档案，避免双频合一同名 SSID 互串。
-  - 自动跳过非 `INTERNET` 与 `IMS` 蜂窝接口（如 `rmnet_data2`、`rmnet_data8`）。
+- **零轮询事件驱动感知与多 AP 漫游去重**
+  - `watch_link.sh` 阻塞在 `ip -o monitor link` FIFO 上（单调时钟 + 稳定运行清零退避计数），平时 CPU 占用接近 `0%`。
+  - 按 **`BSSID + 频段`（`2g` / `5g` / `6g`）** 精确记忆 Wi-Fi 档案（优先匹配），并支持可选的 **`ssid:<SSID>|band` 通配档**（适合企业多 AP Wi-Fi）。
+  - `audit.log` 按不含 BSSID 的逻辑签名去重，同 SSID 多 AP 漫游不再刷屏，仅累加 `roam_count` 并在 `events.log` 5 分钟合并节流。
+  - 自动跳过非 `CONNECTED`、`INTERNET` 缺失及 `IMS` 蜂窝接口（如 `rmnet_data2`、`rmnet_data8`）。
+- **低功耗自适应控制（默认建议关闭，按需开启）**
+  - `dumpsys power | head -n 60` 截断权威双字段判亮屏 + 纯 mksh 零 fork 读取 `/proc/uptime` 与 `tx_bytes` + 息屏 `30s → 60s → 120s` 退避。
+  - 具备 `min_cap >= mbps` 防呆、`AUDIT_FLAT` 恶化加速释放、`noisy_backoff` 双次确认及独立原子锁保护。
 - **无断流动态调速**：扩容先父后子、缩容先子后父，动态 `class change` 期间 `fq` handle 不变。
-- **零额外功耗审计日志（`run/audit.log`）**：搭便车记录网络切换 `NET_CHG`、会话统计 `SESS_END`（`sent` / `hi` 高优保护包 / `ov` 限速命中 / `drop` 丢包）及自适应延迟改善 `AUDIT_OK` / `AUDIT_FLAT` / `AUDIT_REVERT`。
+- **零额外功耗审计日志与 WebUI/体检增强**
+  - `tc_fq_leaf_drops()` 合并叶 `fq` 真实丢包；`status` 提供 `htb_reason`、`cooldown_rem`、`daemons`、`last_session`、`audit_since`、`roam_count`。
+  - `action.sh` 顶部输出 `[结论]` / `[功耗]` / `[安全]` 3 秒总览；WebUI 支持逐条删档、清空审计（保留档案）、一键复制脱敏诊断与移动触控/安全区适配。
 - **安全与共存**：不修改 `/system`、`/vendor`、`/product`；完整保留热点 `clsact` BPF 与 `tun0`；`tc qdisc del dev <dev> root` 一条命令全量还原。
 
 ---
@@ -32,7 +38,7 @@
 | **5GHz Wi-Fi（`60M`，3 轮复核）** | 单类 `HTB+FQ` vs **双类 `HTB+u32+FQ`** | 满载平均 ping / HTTP TTFB 中位 | ping `6.6–7.5ms → 4.1–4.7ms`（**`-30% ~ -45%`**）；TTFB `42–45ms → 39–41ms`（较原生 `49ms` **`-16% ~ -20%`**） |
 | **5GHz 双并发 4s 校准** | 单流 4s vs **双流 4s** | 测速准确度 | `72M→61M` 提升至 **`184M→156M`**（无残留 `curl`） |
 
-> 注：早期 `v0.1.0`/`v0.1.1` 使用 `fq_codel` + TCP `sysctl` 三件套，实测在蜂窝网络导致 `15%–36%` 丢包与上传 `-16%` 负优化，已在 `v0.2.0` 彻底废弃；请直接安装最新版本 **[v0.3.0](https://github.com/deancyl/rmg-flowpacer/releases/latest)**。
+> 注：早期 `v0.1.0`/`v0.1.1` 使用 `fq_codel` + TCP `sysctl` 三件套，实测在蜂窝网络导致 `15%–36%` 丢包与上传 `-16%` 负优化，已在 `v0.2.0` 彻底废弃；请直接安装最新版本 **[v0.4.0](https://github.com/deancyl/rmg-flowpacer/releases/latest)**。
 
 ---
 

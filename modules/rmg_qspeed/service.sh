@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# RMG FlowPacer service.sh (rmg_qspeed)
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
   export _QSP_MKSH=1

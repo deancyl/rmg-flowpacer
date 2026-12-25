@@ -1,6 +1,6 @@
 id=rmg_qspeed
-name=RMG QSpeed (HTB+FQ Hybrid Shaper)
-version=v0.3.1
-versionCode=6
+name=RMG FlowPacer (HTB+FQ Shaper)
+version=v0.4.0
+versionCode=7
 author=Deancyl
-description=RMG QSpeed v0.3.1：双类 HTB+u32 纯协议优先级+FQ 上行塑形（修复自适应止损阈值 max(10ms,20%) 与动态调速 SESS_END 速率刷新；零 mangle / 零 sysctl 改动）。
+description=RMG FlowPacer v0.4.0：双类 HTB+u32+FQ 上行塑形（低功耗自适退避、显式 quantum 与 SACK 保护、零漫游刷屏与全链路可观测；零 mangle / 零 sysctl 改动）。

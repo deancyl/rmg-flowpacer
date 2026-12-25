@@ -2,51 +2,61 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>RMG QSpeed</title>
+<title>RMG FlowPacer</title>
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box;margin:0;padding:0}
-body{background:#121417;color:#d7dce2;font:14px/1.5 -apple-system,sans-serif;padding:12px}
+body{background:#121417;color:#d7dce2;font:14px/1.5 -apple-system,sans-serif;padding:12px 12px max(16px,env(safe-area-inset-bottom))}
 .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #232931}
 h1{font-size:15px;color:#fff}.ver{font-size:12px;color:#7d8792}
-.card{background:#1a1e24;border:1px solid #28303b;border-radius:8px;padding:9px 11px;margin-bottom:9px}
+.card{background:#1a1e24;border:1px solid #28303b;border-radius:8px;padding:10px 11px;margin-bottom:9px}
 .card-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px}
 .card h2{font-size:12px;color:#8b99a8}
-.row{display:flex;justify-content:space-between;align-items:center;padding:3px 0;gap:8px}
+.row{display:flex;justify-content:space-between;align-items:flex-start;padding:4px 0;gap:8px}
 .row span{color:#9aa7b5;font-size:13px;white-space:nowrap;flex-shrink:0}
-.row b{min-width:0;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px}
+.row b{min-width:0;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;font-weight:500;text-align:right}
 .badge{padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;white-space:nowrap}
 .b-ok{background:#153722;color:#4ade80}.b-warn{background:#3b2a12;color:#fbbf24}
 .b-info{background:#172a3f;color:#60a5fa}.b-mut{background:#232a34;color:#94a3b8}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:9px}
+.b-wrap{white-space:normal;word-break:break-word;text-align:left;font-weight:500}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
 .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:7px}
-button{background:#222a35;color:#e2e8f0;border:1px solid #334050;border-radius:6px;padding:7px 5px;font-size:12.5px;cursor:pointer}
+button{background:#222a35;color:#e2e8f0;border:1px solid #334050;border-radius:6px;min-height:40px;padding:8px 8px;font-size:12.5px;cursor:pointer}
 button:active{background:#2d3748}button:disabled{opacity:.4;cursor:not-allowed}
 .btn-ac{border-color:#1e4976;color:#7dd3fc}
 .btn-fix{background:#143826;border-color:#1f6f47;color:#6ee7b7;font-weight:600}
 .btn-warn{border-color:#854d0e;color:#fde68a}
-.btn-sm{padding:4px 8px;font-size:11.5px}
-.bar{display:flex;gap:6px;margin-top:6px;align-items:center}
-.bar input{flex:1;min-width:0;background:#12161b;border:1px solid #334050;border-radius:6px;padding:6px 8px;color:#e2e8f0;font-size:12.5px}
+.btn-sm{min-height:40px;padding:6px 10px;font-size:12px}
+.bar{display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap}
+.bar input{flex:1;min-width:110px;min-height:40px;background:#12161b;border:1px solid #334050;border-radius:6px;padding:8px 10px;color:#e2e8f0;font-size:13px}
 .sel{background:#172a3f!important;border-color:#38bdf8!important;color:#bae6fd!important}
-.d-desc{font-size:11px;color:#7e8d9e;margin-top:5px;line-height:1.4}
-details.card summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#8b99a8;font-weight:600}
+.d-desc{font-size:11.5px;color:#7e8d9e;margin-top:6px;line-height:1.45}
+.plist{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.pitem{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#14181e;border:1px solid #262e39;border-radius:6px;padding:6px 8px}
+.pinfo{min-width:0;font-size:12px;color:#cbd5e1;word-break:break-all}
+.pinfo small{display:block;color:#7e8d9e;font-size:10.5px}
+.log-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.log-tools button{flex:1;min-width:74px}
+details.card summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:#8b99a8;font-weight:600;min-height:32px}
 details.card summary::-webkit-details-marker{display:none}
-.log{background:#15181c;border:1px solid #252c36;border-radius:6px;padding:7px;font:11px/1.35 monospace;color:#94a3b8;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow-y:auto}
-.tip{color:#64748b;font-size:11px;text-align:center}
+.log{background:#15181c;border:1px solid #252c36;border-radius:6px;padding:8px;font:11px/1.4 monospace;color:#94a3b8;white-space:pre-wrap;word-break:break-all;max-height:220px;overflow-y:auto}
+.tip{color:#64748b;font-size:11px;text-align:center;margin-top:4px}
 </style>
 </head>
 <body>
-<div class="hdr"><h1>RMG QSpeed · HTB双类+FQ</h1><span class="ver" id="ui_ver">v0.3.1</span></div>
+<div class="hdr"><h1>RMG FlowPacer · HTB双类+FQ</h1><span class="ver" id="ui_ver">v0.4.0</span></div>
 
 <div class="card">
   <div class="card-hdr"><h2>实时运行状态</h2><span id="d_tags"></span></div>
+  <div class="row"><span>运行状态</span><b id="m_reason">--</b></div>
   <div class="row"><span>运行模式</span><b id="m_mode">--</b></div>
   <div class="row"><span>自适应 (实验)</span><b id="m_adap">--</b></div>
   <div class="row"><span>Wi-Fi</span><b id="m_wlan">--</b></div>
   <div class="row"><span>蜂窝</span><b id="m_cell">--</b></div>
+  <div class="row"><span>高优保护</span><b id="m_vip">--</b></div>
   <div class="row"><span>当前网络</span><b id="m_wifi">--</b></div>
+  <div class="row"><span>最近会话</span><b id="m_last">--</b></div>
   <div class="row"><span>优化审计</span><b id="m_audit">--</b></div>
 </div>
 
@@ -62,122 +72,304 @@ details.card summary::-webkit-details-marker{display:none}
 </div>
 
 <div class="card">
-  <div class="card-hdr"><h2>Wi-Fi 档案 (按 BSSID + 频段)</h2><button id="b_wcal" class="btn-fix btn-sm" onclick="cal('wifi')">双流4s测速</button></div>
+  <div class="card-hdr"><h2>Wi-Fi 档案 (精确 AP 优先 / SSID 通配)</h2><button id="b_wcal" class="btn-fix btn-sm" onclick="cal('wifi')">双流4s测速</button></div>
   <div class="bar">
-    <input id="rate_in" type="number" min="5" max="500" placeholder="限速 Mbps (5-500)">
+    <input id="rate_in" type="number" inputmode="numeric" min="5" max="500" placeholder="限速 Mbps (5-500)">
     <button id="b_ssid" class="btn-ac btn-sm" onclick="saveWifi()">存当前AP</button>
-    <button id="b_dssid" class="btn-warn btn-sm" onclick="delWifi()">删</button>
+    <button id="b_sset" class="btn-ac btn-sm" onclick="saveSsid()">存SSID(多AP)</button>
   </div>
-  <div class="d-desc" id="prof_list">按 BSSID + 频段精确匹配，避免双频合一同名 SSID 互串。</div>
+  <div id="prof_list" class="d-desc">优先匹配 BSSID+频段，未命中时回退 SSID+频段通配档案（兼容企业多 AP 漫游）。</div>
 </div>
 
 <div class="grid">
-  <button id="b_adap" onclick="toggleAdap()">自适应开关 (实验)</button>
+  <button id="b_adap" onclick="toggleAdap()">自适应开关</button>
   <button id="b_mode" onclick="toggleMode()">切换运行/观测</button>
   <button id="b_sync" class="btn-fix" onclick="runAct('start','已同步并确保监听在线')">立即同步</button>
   <button id="b_rest" class="btn-warn" onclick="runAct('restore','已回滚原生 mq 0:')">回滚原生</button>
 </div>
 
 <details id="log_det" class="card" ontoggle="if(this.open&&!logLoaded)loadLogs()">
-  <summary><span>审计与事件日志 (零轮询按需加载)</span><button id="b_log" class="btn-ac btn-sm" onclick="event.stopPropagation();loadLogs()">刷新</button></summary>
-  <div id="panel_log" class="log" style="margin-top:7px">展开查看网络切换、HTB+FQ 会话统计与 RTT 改善审计…</div>
+  <summary><span>审计日志与一键诊断 (零轮询按需加载)</span><span class="ver" id="log_mode_lbl">仅有效审计</span></summary>
+  <div class="log-tools">
+    <button id="b_laud" class="btn-sm sel" onclick="setLogMode('audit')">仅有效审计</button>
+    <button id="b_lall" class="btn-sm" onclick="setLogMode('all')">全部事件</button>
+    <button id="b_log" class="btn-ac btn-sm" onclick="loadLogs()">刷新日志</button>
+    <button id="b_clr" class="btn-warn btn-sm" onclick="resetAudit()">清空审计</button>
+    <button id="b_diag" class="btn-fix btn-sm" onclick="copyDiag()">复制诊断</button>
+  </div>
+  <div id="panel_log" class="log" style="margin-top:7px">展开查看有效审计记录、HTB+FQ 会话统计与 RTT 改善详情…</div>
 </details>
 
 <div class="card">
-  <div class="card-hdr"><h2>控制台输出</h2><button id="b_ref" class="btn-ac btn-sm" onclick="refresh()">刷新</button></div>
+  <div class="card-hdr"><h2>控制台输出</h2><button id="b_ref" class="btn-ac btn-sm" onclick="refresh(false)">刷新</button></div>
   <div id="log_out" class="log">正在连接 KernelSU Bridge…</div>
 </div>
 
-<div class="tip">0 轮询底座 · 默认关自适应 (仅亮屏/热点运行) · 保护 clsact 与 IMS</div>
+<div class="tip">RMG FlowPacer · 0 轮询底座 · 默认关自适应 (仅亮屏/热点运行) · 保护 clsact 与 IMS</div>
 
 <script>
 var SC='/system/bin/sh /data/adb/modules/rmg_qspeed/scripts/qspeed.sh ';
-var cur=null,busy=false,logLoaded=false;
-var BTNS=['b_ccal','cr_off','cr_20','cr_45','cr_80','b_wcal','b_ssid','b_dssid','b_adap','b_mode','b_sync','b_rest','b_log','b_ref'];
+var cur=null,busy=false,logLoaded=false,logMode='audit',clrArm=false,clrTimer=null;
+var BTNS=['b_ccal','cr_off','cr_20','cr_45','cr_80','b_wcal','b_ssid','b_sset','b_adap','b_mode','b_sync','b_rest','b_laud','b_lall','b_log','b_clr','b_diag','b_ref'];
+var REASON_MAP={
+  profile_locked:['已塑形 · Wi-Fi 档案锁定','b-info'],
+  cell_preset:['已塑形 · 蜂窝固定档位','b-info'],
+  adaptive_active:['已塑形 · 自适应控速中','b-info'],
+  observe_mode:['只读观测 · 原生队列','b-warn'],
+  screen_off_sleep:['息屏休眠 · 零采样原生','b-mut'],
+  idle_low_tx:['空闲原生 · 低负载透明','b-ok'],
+  cooldown:['冷却回退 · 保护期原生','b-warn'],
+  no_profile_native:['透明原生 · 未锁定档案','b-ok'],
+  iface_down:['待机 · 无活动链路','b-mut']
+};
+var NOTE_MAP={
+  idle:'空闲',sleep:'息屏休眠',pinned:'档案锁定',init:'初始化',
+  active:'监测活跃',tighten:'拥塞收紧',expand:'健康扩容',
+  cooldown:'冷却中',abort_backoff:'止损回退',noisy_backoff:'恶劣空口退避'
+};
 function $(i){return document.getElementById(i);}
-function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function shQuote(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
 function log(m){$('log_out').textContent='['+new Date().toLocaleTimeString()+'] '+m;}
-function setB(d){busy=d;for(var i=0;i<BTNS.length;i++){var e=$(BTNS[i]);if(e)e.disabled=d;}}
+function syncCtxBtns(){
+  if(busy)return;
+  var hasBssid=!!(cur&&cur.bssid);
+  var hasSsid=!!(cur&&cur.ssid);
+  var bw=$('b_wcal'),bs=$('b_ssid'),bss=$('b_sset');
+  if(bw)bw.disabled=!hasBssid;
+  if(bs)bs.disabled=!hasBssid;
+  if(bss)bss.disabled=!hasSsid;
+  var delBtns=document.querySelectorAll('.pdel');
+  for(var i=0;i<delBtns.length;i++)delBtns[i].disabled=false;
+}
+function setB(d){
+  busy=d;
+  for(var i=0;i<BTNS.length;i++){var e=$(BTNS[i]);if(e)e.disabled=d;}
+  var delBtns=document.querySelectorAll('.pdel');
+  for(var j=0;j<delBtns.length;j++)delBtns[j].disabled=d;
+  if(!d)syncCtxBtns();
+}
 function execCmd(c,cb,ms){
   var done=false,t=null;
-  function f(r,o,e){if(done)return;done=true;if(t)clearTimeout(t);cb(r||0,o||'',e||'');}
+  function f(r,o,e){if(done)return;done=true;if(t)clearTimeout(t);cb(typeof r==='number'?r:-1,o||'',e||'');}
   if(typeof ksu==='undefined'||!ksu.exec){f(-1,'','ksu unavailable');return;}
+  if(ksu.exec.length===1){
+    try{var so=ksu.exec(c);f(0,typeof so==='string'?so:'','');}catch(x){f(-1,'',String(x));}
+    return;
+  }
   var n='_q'+Date.now()+'_'+Math.floor(Math.random()*1e5);
-  window[n]=function(r,o,e){try{delete window[n];}catch(x){}f(r||0,o||'',e||'');};
+  window[n]=function(r,o,e){try{delete window[n];}catch(x){}var rc=Number(r);f(isNaN(rc)?-1:rc,o||'',e||'');};
   t=setTimeout(function(){try{delete window[n];}catch(x){}f(-2,'','Bridge 超时');},ms||20000);
-  try{ksu.exec(c,'{}',n);}catch(e){if(done)return;try{delete window[n];}catch(x){}try{f(0,ksu.exec(c)||'','');}catch(x){f(-1,'',String(x));}}
+  try{ksu.exec(c,'{}',n);}catch(e){try{delete window[n];}catch(x){}f(-1,'',String(e));}
 }
 function badge(txt,cls){return '<span class="badge '+cls+'">'+esc(txt)+'</span>';}
 function fmtIf(x){
   if(!x)return badge('无','b-mut');
   var active=x.htb>0;
-  var txt=x.dev+' '+(active?('HTB '+x.htb+'M+FQ'):x.qdisc)+' ov:'+(x.overlimits||0)+' d:'+x.dropped+' cls:'+x.clsact;
+  var txt=x.dev+' '+(active?('HTB '+x.htb+'M+FQ'):x.qdisc)+' 发:'+(x.sent_mb!==undefined?x.sent_mb:'0.0')+'MB ov:'+(x.overlimits||0)+' 丢:'+x.dropped+' cls:'+x.clsact;
   return badge(txt,active?'b-info':'b-ok');
 }
-function fmtAdapt(st){
+function fmtAdapt(st,cdrem){
   if(!st)return '';
-  var p=st.split(' ');
+  var p=st.split(/\s+/);
   if(p.length<5)return st;
-  return p[0]+' tx:'+p[1]+'M cap:'+p[2]+'M base:'+p[3]+'ms ['+p[4]+']';
+  var note=NOTE_MAP[p[4]]||p[4];
+  var cd=cdrem||(p.length>=6?parseInt(p[5],10):0)||0;
+  return p[0]+' tx:'+p[1]+'M cap:'+p[2]+'M base:'+p[3]+'ms ['+note+(cd>0?(' 剩'+cd+'s'):'')+']';
+}
+function renderProfiles(ps){
+  var box=$('prof_list');
+  if(!ps||!ps.length){
+    box.className='d-desc';
+    box.textContent='暂无保存的 Wi-Fi 档案（支持精确 AP 或企业多 AP 通配 SSID+频段）。';
+    return;
+  }
+  box.className='plist';
+  var html='';
+  for(var j=0;j<ps.length;j++){
+    var p=ps[j];
+    var scopeTag=p.scope==='ssid'?badge('SSID通配','b-info'):badge('精确AP','b-mut');
+    var sub=p.scope==='ssid'?('通配键: '+p.key):('AP: '+(p.bssid||p.key));
+    html+='<div class="pitem"><div class="pinfo">'+scopeTag+' <strong>'+esc(p.label||p.key)+'</strong> · '+esc((p.band||'').toUpperCase())+' → <b>'+esc(p.rate)+'M</b><small>'+esc(sub)+'</small></div>'
+      +'<button class="btn-warn btn-sm pdel" onclick="delProfileByIdx('+j+')">删除</button></div>';
+  }
+  box.innerHTML=html;
 }
 function render(s){
   cur=s;
-  $('ui_ver').textContent=s.ver||'v0.3.1';
+  $('ui_ver').textContent=s.ver||'v0.4.0';
+  var dm=s.daemons||{};
   var tags='';
-  tags+=s.watch_pid>0?badge('感知:'+s.watch_pid,'b-ok'):badge('感知关','b-mut');
-  tags+=' '+(s.adapt_pid>0?badge('自适:'+s.adapt_pid,'b-info'):badge('自适关','b-mut'));
+  tags+=s.watch_pid>0?badge('感知:'+s.watch_pid+' ('+(dm.watch_cpu_s||0)+'s)','b-ok'):badge('感知关','b-mut');
+  tags+=' '+(s.adapt_pid>0?badge('自适:'+s.adapt_pid+' ('+(dm.adapt_cpu_s||0)+'+'+(dm.adapt_child_cpu_s||0)+'s)','b-info'):badge('自适关','b-mut'));
   $('d_tags').innerHTML=tags;
+
+  var rinfo=REASON_MAP[s.htb_reason]||[s.htb_reason||'原生队列','b-mut'];
+  var rtxt=rinfo[0]+(s.cooldown_rem>0?(' · 冷却剩 '+s.cooldown_rem+'s'):'');
+  $('m_reason').innerHTML=badge(rtxt,rinfo[1]);
+
   $('m_mode').innerHTML=s.mode==='auto'?badge('运行 (auto)','b-ok'):badge('观测 (observe)','b-warn');
-  $('m_adap').innerHTML=s.adaptive==='on'?badge('已开 '+fmtAdapt(s.adapt_state),'b-info'):badge('默认关闭','b-mut');
+  $('m_adap').innerHTML=s.adaptive==='on'?badge('已开 '+fmtAdapt(s.adapt_state,s.cooldown_rem),'b-info'):badge('默认关闭','b-mut');
   $('m_wlan').innerHTML=fmtIf(s.wlan0);
-  var ch='';
-  if(s.cell&&s.cell.length){for(var i=0;i<s.cell.length;i++)ch+=(i?' ':'')+fmtIf(s.cell[i]);}
-  else ch=badge('待机','b-mut');
+
+  var ch='',hiDrop=0,loDrop=0,anyHtb=false;
+  if(s.wlan0&&s.wlan0.htb>0){anyHtb=true;hiDrop+=(s.wlan0.hi_drop||0);loDrop+=(s.wlan0.lo_drop||0);}
+  if(s.cell&&s.cell.length){
+    for(var i=0;i<s.cell.length;i++){
+      ch+=(i?' ':'')+fmtIf(s.cell[i]);
+      if(s.cell[i].htb>0){anyHtb=true;hiDrop+=(s.cell[i].hi_drop||0);loDrop+=(s.cell[i].lo_drop||0);}
+    }
+  }else ch=badge('待机','b-mut');
   $('m_cell').innerHTML=ch;
+
+  if(anyHtb){
+    $('m_vip').innerHTML=badge('高优丢包:'+hiDrop+' 普通丢包:'+loDrop,hiDrop>0?'b-warn':'b-ok');
+  }else{
+    $('m_vip').innerHTML=badge('未挂载 (原生队列)','b-mut');
+  }
+
   if(s.bssid){
-    var wlbl=(s.ssid||'?')+' · '+(s.band||'unk').toUpperCase()+(s.ssid_rate?' ('+s.ssid_rate+'M)':'');
-    $('m_wifi').innerHTML=badge(wlbl,s.ssid_rate?'b-info':'b-mut');
+    var scopeLbl=s.wifi_match_scope==='ssid'?'SSID通配':(s.wifi_match_scope==='ap'?'精确AP':'');
+    var wlbl=(s.ssid||'?')+' · '+(s.band||'unk').toUpperCase()+(s.freq>0?(' '+s.freq+'MHz'):'')+(s.ssid_rate?(' ('+s.ssid_rate+'M'+(scopeLbl?'/'+scopeLbl:'')+')'):'');
+    $('m_wifi').innerHTML=badge(wlbl,s.ssid_rate?'b-info':'b-mut')+' '+badge(s.bssid,'b-mut');
   }else{
     $('m_wifi').innerHTML=badge('未连接','b-mut');
   }
+
+  $('m_last').innerHTML=s.last_session?badge(s.last_session,'b-mut b-wrap'):badge('暂无有效会话','b-mut');
+
   var a=s.audit||{};
-  var as='会话:'+(a.sessions||0)+' 生效:'+(a.ok||0)+' 回退:'+(a.revert||0)+' 高优:'+(a.hi||0);
-  $('m_audit').innerHTML=badge(as,(a.ok||0)>0||(a.hi||0)>0?'b-ok':'b-mut');
+  var as='会话:'+(a.sessions||0)+' 生效:'+(a.ok||0)+' 持平:'+(a.flat||0)+' 扩容:'+(a.expand||0)+' 回退:'+(a.revert||0)+' 高优:'+(a.hi||0);
+  var ameta='漫游:'+(s.roam_count||0)+(s.audit_since?(' · 自 '+s.audit_since):'');
+  $('m_audit').innerHTML=badge(as,(a.ok||0)>0||(a.hi||0)>0?'b-ok':'b-mut')+' '+badge(ameta,'b-mut');
+
   var cr=s.cell_rate||'off';
   ['off','20','45','80'].forEach(function(k){$('cr_'+k).className=(cr===k?'sel':'');});
-  var ps=s.profiles||[];
-  if(ps.length){
-    var arr=[];for(var j=0;j<ps.length;j++)arr.push((ps[j].ssid||ps[j].bssid)+'['+ps[j].band+']: '+ps[j].rate+'M');
-    $('prof_list').textContent='已保存：'+arr.join(' | ');
-  }else{
-    $('prof_list').textContent='暂无保存的 AP 档案（按 BSSID+频段存储，避免双频合一互串）。';
-  }
+
+  $('b_adap').textContent=s.adaptive==='on'?'关闭自适应 (当前开)':'开启自适应 (当前关)';
+  $('b_mode').textContent=s.mode==='auto'?'切至观测模式':'切至运行模式';
+
+  renderProfiles(s.profiles||[]);
+  syncCtxBtns();
 }
-function refresh(){
-  setB(true);
+function _doRefresh(quiet){
   execCmd(SC+'status',function(r,o,e){
     setB(false);
-    if(r!==0){log('读取失败: '+e);return;}
-    try{var ls=o.trim().split('\n');render(JSON.parse(ls[ls.length-1]));log('状态已刷新');}
-    catch(x){log('解析失败: '+x+'\n'+o);}
+    if(r!==0){
+      if(!quiet)log('读取失败: '+(e||o));
+      return;
+    }
+    try{
+      var ls=o.trim().split('\n');
+      render(JSON.parse(ls[ls.length-1]));
+      if(!quiet)log('状态已刷新');
+    }catch(x){
+      if(!quiet)log('解析失败: '+x+'\n'+o);
+    }
   });
 }
+function refresh(quiet){
+  if(busy)return;
+  setB(true);
+  _doRefresh(!!quiet);
+}
 function runAct(arg,msg,ms){
+  if(busy)return;
   setB(true);
   execCmd(SC+arg,function(r,o,e){
-    setB(false);
     log(r===0?(o.trim()||msg):('执行失败('+r+'): '+(o||e)));
-    refresh();
+    _doRefresh(true);
   },ms||25000);
 }
-function toggleMode(){if(!cur)return;runAct('set_mode '+(cur.mode==='auto'?'observe':'auto'),'模式已切换');}
-function toggleAdap(){if(!cur)return;runAct('set_adaptive '+(cur.adaptive==='on'?'off':'on'),'自适应已切换');}
+function toggleMode(){if(!cur||busy)return;runAct('set_mode '+(cur.mode==='auto'?'observe':'auto'),'模式已切换');}
+function toggleAdap(){if(!cur||busy)return;runAct('set_adaptive '+(cur.adaptive==='on'?'off':'on'),'自适应已切换');}
 function setCell(v){runAct('set_cell_rate '+v,'蜂窝档位已更新: '+v);}
-function saveWifi(){var v=parseInt($('rate_in').value,10);if(!v||v<5||v>500){log('请输入 5-500 整数');return;}runAct('save_wifi_profile '+v,'已保存当前 AP 档案');}
-function delWifi(){runAct('del_wifi_profile','已删除当前 AP 档案');}
-function cal(k){log('正在对 '+k+' 进行 3-4 秒测速并锁定 85%…');runAct('calibrate '+k,'测速完成',30000);}
-function loadLogs(){logLoaded=true;$('panel_log').textContent='加载中…';execCmd(SC+'logs',function(r,o,e){$('panel_log').textContent=r===0?o:('读取失败: '+(e||o));});}
-refresh();
+function readRateInput(){
+  var raw=$('rate_in').value.trim();
+  if(!/^\d+$/.test(raw)){log('请输入 5-500 的纯整数 Mbps');return 0;}
+  var v=parseInt(raw,10);
+  if(v<5||v>500){log('限速范围必须为 5-500 Mbps');return 0;}
+  return v;
+}
+function saveWifi(){var v=readRateInput();if(!v)return;runAct('save_wifi_profile '+v,'已保存当前 AP 档案');}
+function saveSsid(){var v=readRateInput();if(!v)return;runAct('set_ssid_profile '+v,'已保存当前 SSID 通配档案');}
+function delProfileByIdx(idx){
+  if(busy||!cur||!cur.profiles||!cur.profiles[idx])return;
+  var p=cur.profiles[idx];
+  runAct('del_wifi_profile '+shQuote(p.key),'已删除档案: '+(p.label||p.key));
+}
+function cal(k){
+  if(busy)return;
+  log('正在对 '+k+' 进行 3-4 秒测速并锁定 85%…');
+  runAct('calibrate '+k,'测速完成',30000);
+}
+function setLogMode(m){
+  if(busy)return;
+  logMode=(m==='all'?'all':'audit');
+  $('b_laud').className='btn-sm'+(logMode==='audit'?' sel':'');
+  $('b_lall').className='btn-sm'+(logMode==='all'?' sel':'');
+  $('log_mode_lbl').textContent=logMode==='audit'?'仅有效审计':'全部事件';
+  loadLogs();
+}
+function loadLogs(){
+  if(busy)return;
+  setB(true);
+  $('panel_log').textContent='加载中…';
+  execCmd(SC+'logs '+logMode,function(r,o,e){
+    setB(false);
+    if(r===0){
+      logLoaded=true;
+      $('panel_log').textContent=o;
+    }else{
+      $('panel_log').textContent='读取失败: '+(e||o);
+    }
+  });
+}
+function resetAudit(){
+  if(busy)return;
+  if(!clrArm){
+    clrArm=true;
+    $('b_clr').textContent='再点确认清空';
+    if(clrTimer)clearTimeout(clrTimer);
+    clrTimer=setTimeout(function(){clrArm=false;$('b_clr').textContent='清空审计';},4000);
+    return;
+  }
+  clrArm=false;
+  if(clrTimer)clearTimeout(clrTimer);
+  $('b_clr').textContent='清空审计';
+  logLoaded=false;
+  if($('log_det').open)$('panel_log').textContent='审计已清空，点击“刷新日志”查看最新记录。';
+  runAct('reset_audit','已清零审计统计与日志');
+}
+function fallbackCopy(txt){
+  var ta=document.createElement('textarea');
+  ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();
+  var ok=false;
+  try{ok=document.execCommand('copy');}catch(x){}
+  document.body.removeChild(ta);
+  return ok;
+}
+function copyDiag(){
+  if(busy)return;
+  setB(true);
+  execCmd(SC+'diag',function(r,o,e){
+    setB(false);
+    if(r!==0){log('生成诊断失败: '+(e||o));return;}
+    var txt=o.trim();
+    $('panel_log').textContent=txt;
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(txt).then(function(){
+        log('诊断摘要已复制到剪贴板（同时已显示在上方日志框）');
+      },function(){
+        log(fallbackCopy(txt)?'诊断摘要已复制到剪贴板':'诊断已生成（请长按上方日志框复制）');
+      });
+    }else{
+      log(fallbackCopy(txt)?'诊断摘要已复制到剪贴板':'诊断已生成（请长按上方日志框复制）');
+    }
+  });
+}
+refresh(false);
 </script>
 </body>
 </html>

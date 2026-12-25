@@ -1,12 +1,12 @@
 #!/system/bin/sh
-# RMG QSpeed v0.3.1 — 加固版被动自适应实验控制器 (默认关闭)
-# 修复审计全部 P0/P1 缺陷 + 实机缺陷：
+# RMG FlowPacer — 低功耗加固版被动自适应实验控制器 (默认关闭)
+# 核心设计：
 #   1. 共用 qspeed_lib.sh 的 LOCKD 原子锁 + apply_htb_fq/restore_iface（零重复、零竞态）；
-#   2. 严格门控：使用 dumpsys power 权威判定【亮屏 或 热点 swlan0 在线】（修复 S23U panel/brightness 恒为 0 误判息屏）；
-#   3. 严格保护 is_pinned：固定档案/档位下绝不改写速率；
-#   4. 使用单调时钟 /proc/uptime（免疫 NTP 校时与休眠墙钟跳变）；
-#   5. 3 样本中位数 RTT + 慢上浮 base_rtt + 止损回退（压速 2 次无改善 -> 立即撤回原生并冷却 300s）；
-#   6. 零额外 ping 审计：借用下一轮自然 RTT 采样验证 thicken 是否真降延迟（AUDIT_OK/FLAT/REVERT/EXPAND）。
+#   2. 严格门控：dumpsys power | head -n 60 双字段权威判定【亮屏 或 热点 swlan0 在线】，息屏 30s->60s->120s 退避；
+#   3. 纯 mksh 零 fork 读取 /proc/uptime 与 /sys/class/net/<dev>/statistics/tx_bytes；
+#   4. 严格保护 is_pinned：固定档案/档位下绝不改写速率；
+#   5. 3 样本中位数 RTT + 慢上浮 base_rtt + 漫游重置 + 2 次确认 noisy_backoff + 止损回退与恶化加速释放；
+#   6. 零额外 ping 审计：借用下一轮自然 RTT 采样验证 tighten 是否真降延迟（AUDIT_OK/FLAT/REVERT/EXPAND）。
 unset ASH_STANDALONE
 if [ -z "${_QSP_MKSH:-}" ] && [ -x /system/bin/sh ]; then
   export _QSP_MKSH=1
@@ -28,7 +28,7 @@ esac
 PING_BIN="/system/bin/ping"; [ -x "$PING_BIN" ] || PING_BIN="ping"
 PING6_BIN="/system/bin/ping6"; [ -x "$PING6_BIN" ] || PING6_BIN=""
 
-# 单例自检（v0.3.1: pid:starttime 防 PID 复用）
+# 单例自检（pid:starttime 防 PID 复用）
 if qsp_alive_pidfile "$RUN/adaptive.pid" "adaptive.sh" >/dev/null; then
   exit 0
 fi
@@ -38,10 +38,14 @@ rm -f "$RUN/adap_dead_warned" 2>/dev/null
 
 _EXIT_REASON="signal"
 cleanup() {
-  local r="${1:-$_EXIT_REASON}"
+  local r="${1:-$_EXIT_REASON}" _ap_raw="" _ap=""
   trap - INT TERM EXIT
   release_lock
-  rm -f "$RUN/adaptive.pid" 2>/dev/null
+  if [ -r "$RUN/adaptive.pid" ]; then
+    IFS= read -r _ap_raw < "$RUN/adaptive.pid" 2>/dev/null
+    _ap="${_ap_raw%%:*}"
+  fi
+  [ "$_ap" = "$$" ] && rm -f "$RUN/adaptive.pid" 2>/dev/null
   if [ "$r" = "signal" ]; then
     log_audit "ADAPT_EXIT reason=signal pid=$$"
   fi
@@ -49,11 +53,11 @@ cleanup() {
 }
 trap 'cleanup signal' INT TERM EXIT
 
-# S23U Android 16 实测：panel/brightness 恒为 0，panel0-backlight/brightness 息屏仍非零、actual_brightness 恒 0；
-# dumpsys power 仅 ~50ms，是唯一权威亮屏判定（默认 adaptive=off 时此脚本根本不运行，零开销）。
+# S23U Android 16 实测：alpm 在亮屏/AOD 下恒为 2，panel/brightness 恒为 0；
+# dumpsys power | head -n 60 仅 ~60-75ms（截断 99% 输出），零误判保留双字段权威判定。
 screen_on() {
   local pwr=""
-  pwr="$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|mHoldingDisplaySuspendBlocker=' | head -n 4)"
+  pwr="$(dumpsys power 2>/dev/null | head -n 60)"
   [ -z "$pwr" ] && return 1
   case "$pwr" in
     *"mWakefulness=Awake"*"mHoldingDisplaySuspendBlocker=true"*|*"mHoldingDisplaySuspendBlocker=true"*"mWakefulness=Awake"*)
@@ -72,8 +76,13 @@ hotspot_up() {
   [ "$st" = "up" ]
 }
 
-# 单次读 /proc/net/dev 取 tx_bytes（避免频繁 cat 多文件）
+# 纯 mksh 零 fork 读取 sysfs tx_bytes，仅不可读时回退 /proc/net/dev
 read_tx() {
+  local _v=""
+  if [ -r "/sys/class/net/$1/statistics/tx_bytes" ]; then
+    read -r _v < "/sys/class/net/$1/statistics/tx_bytes" 2>/dev/null
+    case "$_v" in ''|*[!0-9]*) ;; *) echo "$_v"; return 0 ;; esac
+  fi
   awk -v d="$1:" '$1==d{print $10; exit}' /proc/net/dev 2>/dev/null || echo 0
 }
 
@@ -96,11 +105,31 @@ htb_flag_set() {
   fi
 }
 
-# 3 样本中位数 RTT（保留小数四舍五入，IPv4 失败回退 IPv6）
+# 原子写入 6 列 adaptive_state: <dev> <mbps> <cap> <base_rtt> <state_note> <cooldown_rem>
+write_adapt_state() {
+  printf '%s %s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$5" "${6:-0}" > "$RUN/adaptive_state.tmp.$$" 2>/dev/null \
+    && mv -f "$RUN/adaptive_state.tmp.$$" "$RUN/adaptive_state" 2>/dev/null \
+    || rm -f "$RUN/adaptive_state.tmp.$$" 2>/dev/null
+}
+
+# 3 样本中位数 RTT（保留小数四舍五入，wlan0 与蜂窝均优先绑定出口并支持 IPv6 回退）
 probe_median_rtt() {
   local dev="$1" target="$2" out="" med=""
   if [ "$dev" = "wlan0" ]; then
-    out="$($PING_BIN -c 3 -i 0.1 -W 1 "$target" 2>/dev/null)"
+    out="$($PING_BIN -I wlan0 -c 3 -i 0.1 -W 1 "$target" 2>/dev/null)"
+    if [ -z "$out" ] || ! printf '%s\n' "$out" | grep -q 'time='; then
+      # 若目标为本地网关或未开启 tun0，允许无 -I 回退；开启 tun0 且目标为公网时绝不绕进代理测 RTT
+      if [ "$target" != "223.5.5.5" ] || [ ! -d /sys/class/net/tun0 ]; then
+        out="$($PING_BIN -c 3 -i 0.1 -W 1 "$target" 2>/dev/null)"
+      fi
+    fi
+    if [ -z "$out" ] || ! printf '%s\n' "$out" | grep -q 'time='; then
+      if [ -n "$PING6_BIN" ]; then
+        out="$($PING6_BIN -I wlan0 -c 3 -i 0.1 -W 1 2400:3200::1 2>/dev/null)"
+      else
+        out="$($PING_BIN -6 -I wlan0 -c 3 -i 0.1 -W 1 2400:3200::1 2>/dev/null)"
+      fi
+    fi
   else
     out="$($PING_BIN -I "$dev" -c 3 -i 0.1 -W 1 "$target" 2>/dev/null)"
     if [ -z "$out" ] || ! printf '%s\n' "$out" | grep -q 'time='; then
@@ -148,11 +177,15 @@ safe_restore_dev() {
 }
 
 prev_dev=""
+prev_wlan_bssid=""
 prev_tx=0
 prev_ts=0
 base_rtt=-1
 low_idle_s=0
 high_hit=0
+noisy_hit=0
+flat_worsened=0
+sleep_streak=0
 last_change=0
 tighten_tries=0
 rtt_before_tighten=-1
@@ -169,20 +202,32 @@ while true; do
   [ "$(get_mode)" = "observe" ] && cleanup "observe"
   [ "$(get_adaptive)" != "on" ] && cleanup "manual_off"
 
-  # 门控 1：息屏且无热点 -> 彻底零采样休眠（未锁定则先释放 HTB）
+  # 门控 1：息屏且无热点 -> 彻底零采样休眠（30s -> 60s -> 120s 退避，未锁定先释放 HTB）
   if ! screen_on && ! hotspot_up; then
     if [ -n "$prev_dev" ] && htb_flag_get "$prev_dev" && ! is_pinned "$prev_dev"; then
       safe_restore_dev "$prev_dev" && log_ev "ADAPT $prev_dev 息屏无热点，已释放回原生"
     fi
-    printf '%s 0 0 %s sleep\n' "${prev_dev:-none}" "$base_rtt" > "$RUN/adaptive_state" 2>/dev/null
+    write_adapt_state "${prev_dev:-none}" 0 0 "$base_rtt" sleep 0
     prev_dev=""
+    prev_wlan_bssid=""
     base_rtt=-1
     low_idle_s=0
+    noisy_hit=0
+    flat_worsened=0
     tighten_tries=0
+    rtt_before_tighten=-1
     verify_pending=0
-    sleep 30
+    sleep_streak=$(( sleep_streak + 1 ))
+    if [ "$sleep_streak" -eq 1 ]; then
+      sleep 30
+    elif [ "$sleep_streak" -eq 2 ]; then
+      sleep 60
+    else
+      sleep 120
+    fi
     continue
   fi
+  sleep_streak=0
 
   # 从缓存读取当前主接口（0 次 dumpsys）
   dev=""
@@ -199,16 +244,37 @@ while true; do
 
   if [ -z "$dev" ]; then
     prev_dev=""
+    prev_wlan_bssid=""
     sleep 15
     continue
   fi
 
   # 门控 2：锁定档案期间不采样、绝不改写
   if is_pinned "$dev"; then
-    printf '%s 0 0 -1 pinned\n' "$dev" > "$RUN/adaptive_state" 2>/dev/null
+    write_adapt_state "$dev" 0 0 -1 pinned 0
     prev_dev="$dev"
     sleep 10
     continue
+  fi
+
+  # 监听 wlan_meta 变化：同 SSID BSSID 漫游时重置基线 RTT，避免 AP 切换污染基线
+  if [ "$dev" = "wlan0" ] && [ -r "$RUN/wlan_meta" ]; then
+    cur_meta=""
+    IFS= read -r cur_meta < "$RUN/wlan_meta" 2>/dev/null
+    cur_bssid="${cur_meta%%|*}"
+    if [ -n "$cur_bssid" ]; then
+      if [ -n "$prev_wlan_bssid" ] && [ "$cur_bssid" != "$prev_wlan_bssid" ]; then
+        base_rtt=-1
+        noisy_hit=0
+        flat_worsened=0
+        tighten_tries=0
+        rtt_before_tighten=-1
+        verify_pending=0
+      fi
+      prev_wlan_bssid="$cur_bssid"
+    fi
+  elif [ "$dev" != "wlan0" ]; then
+    prev_wlan_bssid=""
   fi
 
   now=$(uptime_s)
@@ -221,12 +287,14 @@ while true; do
     base_rtt=-1
     low_idle_s=0
     high_hit=0
+    noisy_hit=0
+    flat_worsened=0
     tighten_tries=0
     rtt_before_tighten=-1
     verify_pending=0
     cooldown_until=0
     state_note="init"
-    printf '%s 0 0 -1 init\n' "$dev" > "$RUN/adaptive_state" 2>/dev/null
+    write_adapt_state "$dev" 0 0 -1 init 0
     sleep 4
     continue
   fi
@@ -235,37 +303,45 @@ while true; do
   [ "$dt" -le 0 ] && dt=1
   db=$(( tx - prev_tx ))
   [ "$db" -lt 0 ] && db=0
-  mbps=$(( db * 8 / dt / 1000000 ))
+  tx_kbps=$(( db * 8 / dt / 1000 ))
+  mbps=$(( tx_kbps / 1000 ))
   prev_tx="$tx"
   prev_ts="$now"
 
   # 冷却期内不发 ping、不介入
   if [ "$now" -lt "$cooldown_until" ]; then
-    printf '%s %s 0 %s cooldown\n' "$dev" "$mbps" "$base_rtt" > "$RUN/adaptive_state" 2>/dev/null
+    cd_rem=$(( cooldown_until - now ))
+    write_adapt_state "$dev" "$mbps" 0 "$base_rtt" cooldown "$cd_rem"
     sleep 10
     continue
   fi
 
-  # 空闲 (< 3 Mbps)：零 ping、零 tc class show 调用；连续空闲 >= 45s 释放 HTB
-  if [ "$mbps" -lt 3 ]; then
+  # 空闲 (< 3000 kbps)：零 ping、零 tc class show 调用；连续空闲满阈值释放 HTB
+  if [ "$tx_kbps" -lt 3000 ]; then
     high_hit=0
-    tighten_tries=0
-    rtt_before_tighten=-1
-    verify_pending=0
     low_idle_s=$(( low_idle_s + dt ))
-    if htb_flag_get "$dev" && [ "$low_idle_s" -ge 45 ]; then
+    idle_rel=45
+    [ "$flat_worsened" = "1" ] && idle_rel=20
+    if htb_flag_get "$dev" && [ "$low_idle_s" -ge "$idle_rel" ]; then
       safe_restore_dev "$dev" && log_ev "ADAPT $dev 空闲 ${low_idle_s}s，自动释放回原生 mq 0:"
       base_rtt=-1
+      flat_worsened=0
     fi
-    # 空闲满 15s 后缓步放宽 base_rtt 避免基站切换后卡死
-    [ "$low_idle_s" -ge 15 ] && base_rtt=-1
+    # 仅在持续空闲 >= 15s 后才清空收紧状态与基线，保护短暂上传间隙的审计闭环
+    if [ "$low_idle_s" -ge 15 ]; then
+      tighten_tries=0
+      rtt_before_tighten=-1
+      verify_pending=0
+      noisy_hit=0
+      base_rtt=-1
+    fi
     state_note="idle"
-    printf '%s %s 0 %s %s\n' "$dev" "$mbps" "$base_rtt" "$state_note" > "$RUN/adaptive_state" 2>/dev/null
-    sleep 6
+    write_adapt_state "$dev" "$mbps" 0 "$base_rtt" "$state_note" 0
+    sleep 10
     continue
   fi
 
-  # 真正上传 (>= 3 Mbps)：执行 3 样本中位数 RTT 采样
+  # 真正上传 (>= 3000 kbps)：执行 3 样本中位数 RTT 采样
   low_idle_s=0
   cur_cap=""
   htb_flag_get "$dev" && cur_cap="$(cur_htb_rate "$dev")"
@@ -293,29 +369,38 @@ EOF
     _od=$(( ${_vo:-0} - verify_ov_before ))
     [ "$_od" -lt 0 ] && _od=0
     if [ "$_rd" -ge 10 ] || [ "$rtt" -le $(( base_rtt + 12 )) ]; then
+      flat_worsened=0
       audit_bump ok
       log_audit "AUDIT_OK $dev cap=${verify_cap}M RTT ${verify_rtt_before}->${rtt}ms (delta=${_rd}ms) tx=${verify_tx}->${mbps}M ov+${_od} drop=${_vd:-0}"
       log_ev "AUDIT_OK $dev ${verify_cap}M 生效: RTT ${verify_rtt_before}->${rtt}ms (ov+${_od} drop=${_vd:-0})"
     else
+      [ "$_rd" -lt 0 ] && flat_worsened=1
       audit_bump flat
       log_audit "AUDIT_FLAT $dev cap=${verify_cap}M RTT ${verify_rtt_before}->${rtt}ms (delta=${_rd}ms) tx=${verify_tx}->${mbps}M ov+${_od} drop=${_vd:-0}"
     fi
     verify_pending=0
   fi
 
-  # 恶劣空口保护（基线 > 120ms，如 2.4GHz 严重拥堵）
+  # 恶劣空口保护（连续 2 次基线 > 120ms 才触发，防止首轮冷启动尖峰误退避）
   if [ "$base_rtt" -gt 120 ]; then
-    if htb_flag_get "$dev"; then
-      safe_restore_dev "$dev"
+    noisy_hit=$(( noisy_hit + 1 ))
+    if [ "$noisy_hit" -ge 2 ]; then
+      if htb_flag_get "$dev"; then
+        safe_restore_dev "$dev"
+      fi
+      cooldown_until=$(( now + 300 ))
+      state_note="noisy_backoff"
+      noisy_hit=0
+      flat_worsened=0
+      verify_pending=0
+      log_audit "AUDIT_NOISY $dev base_rtt=${base_rtt}ms 连续2次超限，回退原生并冷却 300s"
+      log_ev "ADAPT $dev 基线延迟连续过高 (${base_rtt}ms)，回退原生并冷却 300s"
+      write_adapt_state "$dev" "$mbps" 0 "$base_rtt" "$state_note" 300
+      sleep 10
+      continue
     fi
-    cooldown_until=$(( now + 300 ))
-    state_note="noisy_backoff"
-    verify_pending=0
-    log_audit "AUDIT_NOISY $dev base_rtt=${base_rtt}ms 回退原生并冷却 300s"
-    log_ev "ADAPT $dev 基线延迟过高 (${base_rtt}ms)，回退原生并冷却 300s"
-    printf '%s %s 0 %s %s\n' "$dev" "$mbps" "$base_rtt" "$state_note" > "$RUN/adaptive_state" 2>/dev/null
-    sleep 10
-    continue
+  else
+    noisy_hit=0
   fi
 
   max_cap=150; min_cap=8
@@ -334,13 +419,14 @@ EOF
         safe_restore_dev "$dev"
         cooldown_until=$(( now + 300 ))
         state_note="abort_backoff"
+        flat_worsened=0
         audit_bump revert
         log_audit "AUDIT_REVERT $dev 连续收紧2次无改善 RTT ${rtt_before_tighten}->${rtt}ms (imp=${improve}<${min_imp}ms) 已撤回原生并冷却 300s"
         log_ev "ADAPT $dev 止损回退：连续收紧 2 次 RTT 无明显改善 (${rtt_before_tighten}->${rtt}ms, 需>=${min_imp}ms)，冷却 300s"
         tighten_tries=0
         rtt_before_tighten=-1
         verify_pending=0
-        printf '%s %s 0 %s %s\n' "$dev" "$mbps" "$base_rtt" "$state_note" > "$RUN/adaptive_state" 2>/dev/null
+        write_adapt_state "$dev" "$mbps" 0 "$base_rtt" "$state_note" 300
         sleep 10
         continue
       fi
@@ -351,7 +437,8 @@ EOF
     [ "$target_cap" -gt "$max_cap" ] && target_cap="$max_cap"
     need=0
     if [ -z "$cur_cap" ]; then
-      need=1
+      # min_cap 防呆：若 target_cap >= mbps（被 min_cap 反向抬高）则跳过无效收紧
+      [ "$target_cap" -lt "$mbps" ] && need=1
     elif [ "$target_cap" -lt $(( cur_cap * 90 / 100 )) ] && [ $(( cur_cap - target_cap )) -ge 3 ]; then
       need=1
     fi
@@ -378,6 +465,7 @@ EOF
   elif [ -n "$cur_cap" ] && [ "$rtt" -le $(( base_rtt + 12 )) ] && [ "$mbps" -ge $(( cur_cap * 86 / 100 )) ]; then
     tighten_tries=0
     rtt_before_tighten=-1
+    flat_worsened=0
     high_hit=$(( high_hit + 1 ))
     if [ "$high_hit" -ge 2 ] && [ "$cd" -ge 10 ] && [ "$cur_cap" -lt "$max_cap" ]; then
       next_cap=$(( cur_cap * 115 / 100 ))
@@ -398,6 +486,6 @@ EOF
     state_note="active"
   fi
 
-  printf '%s %s %s %s %s\n' "$dev" "$mbps" "${cur_cap:-0}" "$base_rtt" "$state_note" > "$RUN/adaptive_state" 2>/dev/null
+  write_adapt_state "$dev" "$mbps" "${cur_cap:-0}" "$base_rtt" "$state_note" 0
   sleep 3
 done

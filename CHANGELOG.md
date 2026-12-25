@@ -4,8 +4,37 @@
 
 ---
 
+<!-- v0.4.0 (2026-12-25) -->
+## RMG FlowPacer v0.4.0（内部代号 `rmg_qspeed`）
+
+### 白话说明
+这是一次从「能用」迈向「省电、干净、看得懂」的全面升级版，重点解决 5 个真实挂机才暴露的痛点：
+
+1. **揪出并根治自适应后台的隐性耗电黑洞**：旧版 `adaptive.sh` 表面看 CPU 很低，实际每 6s/30s 全量扫描 5,322 行 `dumpsys power` 电源日志，31 小时里子进程偷偷吃掉了 31 分钟 CPU（息屏也在持续消耗）。新版截断只读前 60 行（单次耗时从 `156~207ms` 降到 `60~75ms`，快 **2.5~3 倍**），加上零 fork 读写时间戳/流量与息屏 `30s → 60s → 120s` 退避，显著压低后台开销。
+2. **告别企业多 AP Wi-Fi 漫游刷屏**：同 SSID 切 AP 不再疯狂往 `audit.log` 写 `NET_CHG` 把真实塑形记录挤掉；同时支持可选的 **`SSID+频段` 通配档案**，企业多 AP 环境不用逐台路由器测速保存。
+3. **升级双类 VIP 高优车道与丢包真相**：IPv4 小包高优阈值从 `<64B` 放宽到 **`<128B`**（护住带 TS+SACK 选项的 TCP ACK），补齐 TCP `53`（DNS over TCP）和 `853`（DoT），并为 HTB 显式下发钳制后的 `quantum`；同时合并叶队列 `fq` 的真实丢包，不再出现“总丢包 2 但高优/低优都显示 0d”的口径矛盾。
+4. **修好 WebUI 测速值一闪而逝 + 补齐实用工具**：操作/测速输出不再被紧随其后的自动刷新覆写；补齐并发防重入与 JSON 控制字符清洗；新增 **逐条删档、清空审计（不动档案）、一键复制脱敏诊断**，以及卡片【执行】顶部 3 秒看懂的 **`[结论]` / `[功耗]` / `[安全]`** 总览。
+5. **全链路统一为 `RMG FlowPacer`**：模块展示名、动态描述、WebUI 与体检输出全部统一；内部 `id` 继续保留 `rmg_qspeed`，旧版直接覆盖/热安装无损迁移配置与审计历史。
+
+### 技术细节
+- **功耗与状态机加固（`scripts/adaptive.sh`）**：`screen_on()` 改为 `dumpsys power | head -n 60`（保留双字段权威判定）；`read_tx()` 改纯 mksh 零 fork 读 `tx_bytes`；息屏休眠 `30s → 60s → 120s` 退避、亮屏空闲 `10s`；`tx_kbps < 3000` 判空闲、`min_cap >= mbps` 防呆；空闲满 `15s` 再清止损态、`AUDIT_FLAT` 恶化缩至 `20s` 释放、`noisy_backoff` 双次确认、BSSID 漫游重置 `base_rtt`；`wlan0` 探针优先 `-I wlan0`（含 IPv6 回退）；`adaptive_state` 扩展为 6 列（含 `cooldown_rem`）。
+- **并发锁、原子统计与双类 HTB/u32 升级（`scripts/qspeed_lib.sh`）**：导出 `QSP_VER`；`uptime_s()` 改纯 mksh 零 fork；下沉 `kill_verified`；`acquire_lock()` 写 `pid:starttime` 并自动清理残缺空锁目录；`audit_bump()` / `audit_reset()` / `roam_bump()` 走独立轻锁 `$RUN/audit.lock.d` + `tmp.$$` 原子替换；新增 `tc_fq_leaf_drops()` 并在 `restore_iface()` 合并叶 `fq` 丢包与写入 `$RUN/last_session`；`apply_htb_fq()` 对 `class add/change` 显式下发钳制 `quantum`（`1514..60000`），IPv4 `u32` 小包放宽至 `<128B`（`0x0000 0xff80`）并补 IPv4/IPv6 TCP `53`/`853`（共 **13 条 `u32`**，`ip`/`ipv6` `pref 1-4` 隔离，禁 UDP 443）。
+- **守护与生命周期（`watch_link.sh` / `module.prop` / `service.sh` / `customize.sh` / `hotinstall.sh` / `uninstall.sh`）**：`watch_link.sh` 改用单调秒、稳定运行清零 `retry`、`cleanup()` 校验 `$$`；`module.prop` 统一 `RMG FlowPacer (HTB+FQ Shaper)`、`v0.4.0`（`versionCode=7`）并保留 `id=rmg_qspeed`；`customize.sh` 补齐 11 项状态/历史迁移；`uninstall.sh` 清理 `override.description`。
+- **CLI、体检与 WebUI（`scripts/qspeed.sh` / `action.sh` / `webroot/index.html`）**：`audit.log` 逻辑签名去重并记录 `roam_count`（`events.log` 5 分钟节流）；支持 `ssid:<SSID>|band` 通配档与全原子写；新增 `set_ssid_profile`、`del_wifi_profile`、`reset_audit`、`summary`、`diag`（MAC 脱敏）、`logs [audit|sess|all]`；`detect_cell_ifaces()` 补 `CONNECTED` 过滤；`calibrate_dev()` 加可达性探测与异常恢复 trap；`json_esc()` 剥离控制字符；`status` 新增 `htb_reason`/`cooldown_rem`/`daemons`/`last_session`/`audit_since`/`roam_count`/`hi_drop`/`lo_drop`；`action.sh` 顶部 3 行总览且不再吞 `start` 报错；WebUI `refresh(quiet)` 防覆写、`busy` 入口防重入、逐条删档、清空审计、复制诊断、移动触控区 `>=40px` 与 `safe-area-inset-bottom`。
+
+### 实测验证（`SM-S9180`）
+- `ksud v3.3.2` 免重启热安装 `update=false`，配置与历史 `audit_stats=0 1 0 0 2 3978` 无损保留；`rmnet_data0` 45M 临时挂载 13 条 `u32` 全生效、`clsact 1->1`、干净回滚 `mq 0:`。
+- `dumpsys power | head -n 60` 单次 **`60~75ms`**（旧版 `156~207ms`，提速 **2.5~3x**）；持续亮屏 `Awake` 35.25s 总 CPU **`1.08%`**（较旧版含息屏 31h 均值 `1.82%` 降 **41%**；息屏长期退避降耗待持续观察）。
+- 与 `rmg_netguard` / `AdGuardHome` / `rmg_memtonic` 原 PID 全部存活零重启、`tombstones=64`（0 新增）、`SELinux=Enforcing`、网络连通 0% 丢包。
+
+### 附件校验
+- `rmg_qspeed-v0.4.0.zip`（39186 bytes）
+- SHA256: `577124077a9226efbc529b698bde9a1f7936f4ebc1268b08d7a38b0f856fc5f2`
+
+---
+
 <!-- v0.3.1 (2026-12-24) -->
-## RMG FlowPacer v0.3.1（Latest · 内部代号 `rmg_qspeed`）
+## RMG FlowPacer v0.3.1（内部代号 `rmg_qspeed`）
 
 ### 白话说明
 一轮面向真实隔夜挂机复盘的可靠性修复版！重点修好了 4 个只有真机跑过夜才会暴露的问题：① **蜂窝接口偶尔被误判为空**（导致切回 4G/5G 时漏挂塑形）；② **升级热安装会丢掉 `audit.log` 历史审计记录**；③ **中途动态调速后，会话结束报告仍显示建树时的旧速率**；④ **清场脚本匹配兼容 Android `awk` 并提速 160 倍**（`18.1s → 0.11s`）。同时把自适应止损判断严格对齐 `max(10ms, 20%)` 并补全 `pid:starttime` 防 PID 复用校验。
@@ -40,7 +69,7 @@
 ---
 
 <!-- v0.3.0 (2026-12-23) -->
-## RMG FlowPacer v0.3.0（Latest · 内部代号 `rmg_qspeed`）
+## RMG FlowPacer v0.3.0（内部代号 `rmg_qspeed`）
 
 ### 白话说明
 这是目前最接近完整“流量节奏塑形”的正式版！在之前单队列的基础上，把**控制小包（ping / 网页 DNS 查询 / 下载确认回包 ACK / 握手包）单独分到 VIP 高优车道**，就算你上传大文件把宽带跑满，小包也能插队抢先发出——实测 5GHz Wi-Fi 平均 ping 比上一版再降 **`30%–45%`**！同时把 Wi-Fi 一键测速升级成**双并发 4 秒测速**（以前单流测太保守，5GHz 只能测出 `72M`，现在能准确测出 **`184M`**），审计日志也新增了“到底保护了多少个高优小包”的统计。

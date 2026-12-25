@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# RMG QSpeed - KernelSU 原生热安装钩子
+# RMG FlowPacer - KernelSU 原生热安装钩子
 unset ASH_STANDALONE
 MODDIR="${0%/*}"
 [ "$MODDIR" = "$0" ] && MODDIR="/data/adb/modules/rmg_qspeed"
