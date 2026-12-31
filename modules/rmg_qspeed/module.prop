@@ -1,6 +1,6 @@
 id=rmg_qspeed
 name=RMG FlowPacer (HTB+FQ Shaper)
-version=v0.4.0
-versionCode=7
+version=v0.4.1
+versionCode=8
 author=Deancyl
-description=RMG FlowPacer v0.4.0：双类 HTB+u32+FQ 上行塑形（低功耗自适退避、显式 quantum 与 SACK 保护、零漫游刷屏与全链路可观测；零 mangle / 零 sysctl 改动）。
+description=RMG FlowPacer v0.4.1：双类 HTB+u32+FQ 上行塑形（修复丢包 2x 统计与自适应锯齿/卡死、二次降功耗、高优 FQ 缓冲与纯净审计；零 mangle / 零 sysctl 改动）。

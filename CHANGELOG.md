@@ -4,6 +4,36 @@
 
 ---
 
+<!-- v0.4.1 (2026-12-31) -->
+## RMG FlowPacer v0.4.1（内部代号 `rmg_qspeed`）
+
+### 白话说明
+这是一次基于 **6 天真机连续挂机审计（2026-12-25 ~ 2026-12-31，92.37 小时连续稳定运行）** 做的精细打磨与防坑升级版。在 `v0.4.0` 已将后台 CPU **砍掉 84.3%**（`1.82% → 0.285%`）的基础上，重点解决 6 个真实问题：
+
+1. **丢包数字不再翻倍虚报**：统一改为精确去重口径，消除“总丢包 50（高优 38 / 普通 62）”的自相矛盾，还原真实的 `高优 19 / 普通 31`。
+2. **根治热更新/重启时的潜在卡死黑洞**：实机捕获 Android `toybox tr` 直接读将死进程 `/proc/<pid>/cmdline` 时遇 `ESRCH` 陷入 99% CPU 死循环的底层坑，已改为 `cat | tr` 管道加前置 `kill -0` 判活，连跑 2 次 `restart` 秒级通过、零残留。
+3. **长传大文件防锯齿腰斩 + 解除低速扩容卡死**：补齐限速触顶门控、单步最多降 `30%` 护栏、轻抖动 2 轮确认，并改千分位扩容门槛与分级加速爬坡。
+4. **后台再省一波电**：外出锁死蜂窝固定档位（如 `15M`）且无待释放自适应 HTB 时直接跳过 `dumpsys power` 休眠 `30s`；亮屏空闲满 `60s` 后渐进退避 `10s → 15s → 20s`；热循环消除每轮 4 次 subshell fork。
+5. **高优小包缓冲更稳 + 蜂窝比例微调**：`1:10` 叶队列扩至 `fq flow_limit 300p` 并在 `rate >= 10` 时给 `30%` 保底比例（如 `15M → 5M/10M`）。
+6. **日志更干净、界面更好懂**：`audit.log` 移除 `NET_CHG` 噪声；自动清理切换遗留的孤儿 `htb_sess_*`；Wi-Fi 在线时按主链路判定并附带 `蜂窝 15M 待命` 副标；WebUI 补齐实时高优保护包数、守护 CPU%/时长、蜂窝自定义锁定徽章、`4s测速存85%` 文案与中文 `last_session` 摘要。
+
+### 技术细节
+- **`scripts/qspeed_lib.sh`**：`restore_iface()` 丢包改为 `max(class_drop, fq_leaf_drop)`；`qsp_matches_script()` 改为 `cat "/proc/$pid/cmdline" 2>/dev/null | tr '\0' '\n'` + `kill_verified()` 前置 `kill -0`；`apply_htb_fq()` 为 `1:10` 显式加 `fq flow_limit 300`（`1:20` 维持 `100p`），同速快路径校验 `flow_limit 300p` 实现无感原地重建；`htb_split_rates()` `rate >= 10` 时 `1:10` 给 `30%`；`restore_iface()` 在接口消失或已回原生时清理 `$RUN/htb_sess_${d}`。
+- **`scripts/adaptive.sh`**：`is_pinned` 且无待释放 HTB 时跳过 `screen_on()` 休眠 `30s`；亮屏空闲 `10s → 15s → 20s` 退避；内联 `read` / 变量返回消除 4 次 subshell fork（保留权威 `dumpsys power | head -n 60`）；已限速收紧加 `tx_kbps >= cur_cap * 600` 门控与单步 `30%` 封顶护栏（移除与 `floor_cap` 冲突的 `target_cap < mbps`）；轻度抖动（`<= base + 50ms`）2 轮确认、重度 1 轮速降；扩容改 `tx_kbps >= cur_cap * 800` + `expand_streak`（`+15%/3M → +25%/5M → +35%/8M`）。
+- **`scripts/qspeed.sh` / `action.sh` / `webroot/index.html`**：新增 `_iface_htb_class_io()` 统一 5 处 `max()` 丢包；`_compute_htb_reason()` 按主链路优先并新增 `primary_link` / `cell_standby_htb`；`do_sync()` 末尾巡检清理孤儿 `htb_sess_rmnet_data*` 并移除 `log_audit "NET_CHG ..."`；`_proc_cpu_stats()` 零额外 fork 产出 `*_up_s`/`*_cpu_pct`；WebUI `m_vip` 显示实时 `hi_pkt`/`lo_pkt` 与丢包、`d_tags` 显示 CPU% 与时长、`cell_lock_badge` 显示当前锁定档位、`m_last` 中文摘要胶囊、按钮修正为 `4s测速存85%`。
+- **版本**：`module.prop` 升为 `v0.4.1`（`versionCode=8`，保留 `id=rmg_qspeed`）。
+
+### 实测验证（`SM-S9180`）
+- `ksud v3.3.2` 原生免重启热安装 `update=false`，配置与审计历史无损保留；`rmnet_data0` 原地重建为 `5M/10M` + `fq flow_limit 300p` + 13 条 `u32` + `clsact` 完好。
+- 旧队列实测丢包立改 `50 (hi=19, lo=31)`；`primary_link="wifi"`、`htb_reason="idle_low_tx"`、`cell_standby_htb=15`；`htb_sess_rmnet_data7` 自动清除；`audit.log` `NET_CHG` 0 新增。
+- 持续亮屏 `wlan0` 空闲 35.16s 总 CPU **`0.88%`**（较 `v0.4.0` 亮屏 `1.08%` 再降 **18.5%**）；连续 2 次 `qspeed.sh restart` 均 `RC=0`、`TR_PROC_COUNT=0`；同伴模块原 PID 零重启、`tombstones=64`（0 新增）、`SELinux=Enforcing`。
+
+### 附件校验
+- `rmg_qspeed-v0.4.1.zip`（42264 bytes）
+- SHA256: `7402e80addfeb0f22acee886ca2057634ddf5dba6faf839574d45752d864b183`
+
+---
+
 <!-- v0.4.0 (2026-12-25) -->
 ## RMG FlowPacer v0.4.0（内部代号 `rmg_qspeed`）
 

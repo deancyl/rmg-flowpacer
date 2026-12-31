@@ -23,7 +23,7 @@ VER="${QSP_VER:-}"
 if [ -z "$VER" ]; then
   VER="$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)"
 fi
-VER="${VER:-v0.4.0}"
+VER="${VER:-v0.4.1}"
 
 # 防御性兜底：若 qspeed_lib.sh 尚未提供新契约函数则临时补齐（正常由 qspeed_lib.sh 提供）
 if ! type kill_verified >/dev/null 2>&1; then
@@ -398,7 +398,24 @@ do_sync() {
   echo "$first_cell" > "$RUN/active_cell"
   [ -z "$first_cell" ] && cdesc="idle" && echo "0" > "$RUN/cell_htb_active"
 
-  # 逻辑签名去重（不含 BSSID）：彻底杜绝企业多 AP 同 SSID 漫游刷屏 audit.log
+  # 巡检清理已切走或失效的旧蜂窝口会话（补记 SESS_END、回原生并清除孤儿 htb_sess_*）
+  local _sf _od _in_cells
+  for _sf in "$RUN"/htb_sess_rmnet_data*; do
+    [ -e "$_sf" ] || continue
+    _od="${_sf##*/htb_sess_}"
+    _in_cells=0
+    for d in $cells; do
+      [ "$d" = "$_od" ] && _in_cells=1 && break
+    done
+    if [ "$_in_cells" = "0" ]; then
+      if [ ! -d "/sys/class/net/$_od" ] || ! iface_is_up "$_od" || [ -n "$first_cell" ]; then
+        [ -d "/sys/class/net/$_od" ] && restore_iface "$_od"
+        rm -f "$_sf" 2>/dev/null
+      fi
+    fi
+  done
+
+  # 逻辑签名去重（不含 BSSID）：仅记录至 events.log，保持 audit.log 100% 纯净存放有效审计事件
   local c_sig="${first_cell:-none}:${cdesc}" _lsig="" _old_lsig="" _old_bssid="" _ap_dead=""
   if [ "$w_state" = "up" ]; then
     _lsig="w=${w_state}:${CUR_SSID:-?}|${CUR_BAND}:${wdesc};c=${c_sig}"
@@ -411,7 +428,6 @@ do_sync() {
     printf '%s\n' "$_lsig" > "$RUN/last_net_sig" 2>/dev/null
     printf '%s\n' "$CUR_BSSID" > "$RUN/last_bssid" 2>/dev/null
     log_ev "NET_CHG ${_lsig}${CUR_BSSID:+ ap=${CUR_BSSID}}"
-    log_audit "NET_CHG $_lsig"
   elif [ -n "$CUR_BSSID" ] && [ -n "$_old_bssid" ] && [ "$CUR_BSSID" != "$_old_bssid" ]; then
     # 同 SSID/频段/塑形策略下多 AP 漫游：不进 audit.log，累加 roam_count 并对 events.log 做 5 分钟合并节流
     printf '%s\n' "$CUR_BSSID" > "$RUN/last_bssid" 2>/dev/null
@@ -647,18 +663,65 @@ json_esc() {
     }'
 }
 
+# 单次 awk 读取 /proc/<pid>/stat 计算 self_s child_s up_s cpu_pct（零额外每进程 fork）
 _proc_cpu_stats() {
-  local p="$1" out=""
+  local p="$1" up_now="${2:-0}" out=""
   if [ -n "$p" ] && [ "$p" -gt 0 ] 2>/dev/null && [ -r "/proc/$p/stat" ]; then
-    out="$(awk '{sub(/^[0-9]+ \(.*\) /,""); printf "%.2f %.2f\n", ($12+$13)/100, ($14+$15)/100}' "/proc/$p/stat" 2>/dev/null)"
+    out="$(awk -v up="$up_now" '{
+      sub(/^[0-9]+ \(.*\) /, "")
+      self_s = ($12 + $13) / 100.0
+      child_s = ($14 + $15) / 100.0
+      st_s = int($20 / 100)
+      dur = up - st_s
+      if (dur < 1) dur = 1
+      pct = (self_s + child_s) * 100.0 / dur
+      printf "%.2f %.2f %d %.2f\n", self_s, child_s, dur, pct
+    }' "/proc/$p/stat" 2>/dev/null)"
   fi
   if [ -n "$out" ]; then
     echo "$out"
   else
-    echo "0.00 0.00"
+    echo "0.00 0.00 0 0.00"
   fi
 }
 
+_fmt_dur_short() {
+  local s="${1:-0}"
+  case "$s" in ''|*[!0-9]*) echo "0s"; return 0 ;; esac
+  if [ "$s" -ge 3600 ]; then
+    echo "$(( s / 3600 ))h"
+  elif [ "$s" -ge 60 ]; then
+    echo "$(( s / 60 ))m"
+  else
+    echo "${s}s"
+  fi
+}
+
+# 统一读取 HTB 1:10/1:20 实时包数与去重丢包（Linux 5.15 sch_htb 已将叶 fq 丢包同步计入 class，取 max 消除 2x 虚报）
+_iface_htb_class_io() {
+  local d="$1" cst="" hb=0 hp=0 hd=0 lb=0 lp=0 ld=0 lq="" hfqd=0 lfqd=0
+  HTB_HI_PKT=0; HTB_LO_PKT=0; HTB_HI_DROP=0; HTB_LO_DROP=0
+  cst="$(tc_htb_class_stats "$d")"
+  read -r hb hp hd lb lp ld <<EOF
+$cst
+EOF
+  lq="$(tc_fq_leaf_drops "$d")"
+  read -r hfqd lfqd <<EOF
+$lq
+EOF
+  case "$hp" in ''|*[!0-9]*) hp=0 ;; esac
+  case "$lp" in ''|*[!0-9]*) lp=0 ;; esac
+  case "$hd" in ''|*[!0-9]*) hd=0 ;; esac
+  case "$ld" in ''|*[!0-9]*) ld=0 ;; esac
+  case "$hfqd" in ''|*[!0-9]*) hfqd=0 ;; esac
+  case "$lfqd" in ''|*[!0-9]*) lfqd=0 ;; esac
+  HTB_HI_PKT="$hp"
+  HTB_LO_PKT="$lp"
+  if [ "$hd" -ge "$hfqd" ]; then HTB_HI_DROP="$hd"; else HTB_HI_DROP="$hfqd"; fi
+  if [ "$ld" -ge "$lfqd" ]; then HTB_LO_DROP="$ld"; else HTB_LO_DROP="$lfqd"; fi
+}
+
+# 按当前主链路判定 htb_reason（Wi-Fi 在线时优先按 wlan0 判定，不被后台蜂窝锁定覆盖）
 _compute_htb_reason() {
   local m="$1" adap="$2" cr="$3" w_up="$4" w_htb="$5" c_htb="$6" sr="$7" first_cell="$8" ap="$9" a_note="${10}"
   local wp_pin="0" cp_pin="0"
@@ -667,13 +730,29 @@ _compute_htb_reason() {
 
   if [ "$m" = "observe" ]; then
     echo "observe_mode"
-  elif [ "${w_htb:-0}" -gt 0 ] && { [ -n "$sr" ] || [ "$wp_pin" = "1" ]; }; then
-    echo "profile_locked"
-  elif [ "${c_htb:-0}" -gt 0 ] && { [ "$cr" != "off" ] || [ "$cp_pin" = "1" ]; }; then
-    echo "cell_preset"
-  elif [ "${w_htb:-0}" -gt 0 ] || [ "${c_htb:-0}" -gt 0 ]; then
-    echo "adaptive_active"
-  elif [ "$w_up" != "1" ] && [ -z "$first_cell" ]; then
+  elif [ "$w_up" = "1" ]; then
+    if [ "${w_htb:-0}" -gt 0 ]; then
+      if [ -n "$sr" ] || [ "$wp_pin" = "1" ]; then
+        echo "profile_locked"
+      else
+        echo "adaptive_active"
+      fi
+    elif [ "$adap" = "on" ] && [ "${ap:-0}" -gt 0 ]; then
+      case "$a_note" in
+        sleep) echo "screen_off_sleep" ;;
+        cooldown|abort_backoff|noisy_backoff) echo "cooldown" ;;
+        *) echo "idle_low_tx" ;;
+      esac
+    else
+      echo "no_profile_native"
+    fi
+  elif [ "${c_htb:-0}" -gt 0 ]; then
+    if [ "$cr" != "off" ] || [ "$cp_pin" = "1" ]; then
+      echo "cell_preset"
+    else
+      echo "adaptive_active"
+    fi
+  elif [ -z "$first_cell" ]; then
     echo "iface_down"
   elif [ "$adap" = "on" ] && [ "${ap:-0}" -gt 0 ]; then
     case "$a_note" in
@@ -710,7 +789,7 @@ _htb_reason_cn() {
 
 iface_json() {
   local d="$1" root qtype htb_r cls st="" sb=0 sp=0 sd=0 so=0 smb="0.0"
-  local cst="" hb=0 hp=0 hd=0 lb=0 lp=0 ld=0 lq="" hfqd=0 lfqd=0 hi_d=0 lo_d=0
+  local hi_d=0 lo_d=0 hp=0 lp=0
   [ -d "/sys/class/net/$d" ] || return 0
   root="$(qdisc_root_line "$d")"
   qtype="$(echo "$root" | awk '{print $2":"$3}')"
@@ -727,22 +806,8 @@ EOF
   case "$so" in ''|*[!0-9]*) so=0 ;; esac
   smb="$(awk -v b="$sb" 'BEGIN{printf "%.1f", b/1048576}')"
   if [ "$htb_r" -gt 0 ]; then
-    cst="$(tc_htb_class_stats "$d")"
-    read -r hb hp hd lb lp ld <<EOF
-$cst
-EOF
-    lq="$(tc_fq_leaf_drops "$d")"
-    read -r hfqd lfqd <<EOF
-$lq
-EOF
-    case "$hp" in ''|*[!0-9]*) hp=0 ;; esac
-    case "$lp" in ''|*[!0-9]*) lp=0 ;; esac
-    case "$hd" in ''|*[!0-9]*) hd=0 ;; esac
-    case "$ld" in ''|*[!0-9]*) ld=0 ;; esac
-    case "$hfqd" in ''|*[!0-9]*) hfqd=0 ;; esac
-    case "$lfqd" in ''|*[!0-9]*) lfqd=0 ;; esac
-    hi_d=$(( hd + hfqd ))
-    lo_d=$(( ld + lfqd ))
+    _iface_htb_class_io "$d"
+    hp="$HTB_HI_PKT"; lp="$HTB_LO_PKT"; hi_d="$HTB_HI_DROP"; lo_d="$HTB_LO_DROP"
   fi
   printf '{"dev":"%s","qdisc":"%s","htb":%s,"clsact":%s,"dropped":%s,"overlimits":%s,"sent_mb":%s,"hi_drop":%s,"lo_drop":%s,"hi_pkt":%s,"lo_pkt":%s}' \
     "$(json_esc "$d")" "$(json_esc "$qtype")" "$htb_r" "$cls" "$sd" "$so" "$smb" "$hi_d" "$lo_d" "$hp" "$lp"
@@ -829,18 +894,20 @@ _read_meta_extras() {
 
 do_status() {
   local m adap cr wp ipm ap sr="" sc="" cells first_cell="" wj cj="" d first=1 profs=""
-  local w_up=0 w_htb=0 c_htb=0 tmp_r="" reason="" cdrem=0
-  local wcpu_s="0.00" wcpu_c="0.00" acpu_s="0.00" acpu_c="0.00"
+  local w_up=0 w_htb=0 c_htb=0 tmp_r="" reason="" cdrem=0 up_now=0 primary_link="none" cell_standby=0
+  local wcpu_s="0.00" wcpu_c="0.00" wup_s=0 wpct="0.00"
+  local acpu_s="0.00" acpu_c="0.00" aup_s=0 apct="0.00"
   m="$(get_mode)"; adap="$(get_adaptive)"; cr="$(get_cell_rate)"
   wp="$(is_pid_match "$RUN/watch.pid" "watch_link.sh")"; case "$wp" in ''|*[!0-9]*) wp=0 ;; esac
   ipm="$(is_pid_match "$RUN/ipmon.pid" "monitor")"; case "$ipm" in ''|*[!0-9]*) ipm=0 ;; esac
   ap="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"; case "$ap" in ''|*[!0-9]*) ap=0 ;; esac
 
-  read -r wcpu_s wcpu_c <<EOF
-$(_proc_cpu_stats "$wp")
+  up_now="$(uptime_s)"
+  read -r wcpu_s wcpu_c wup_s wpct <<EOF
+$(_proc_cpu_stats "$wp" "$up_now")
 EOF
-  read -r acpu_s acpu_c <<EOF
-$(_proc_cpu_stats "$ap")
+  read -r acpu_s acpu_c aup_s apct <<EOF
+$(_proc_cpu_stats "$ap" "$up_now")
 EOF
 
   CUR_SSID=""; CUR_BSSID=""; CUR_BAND="unk"; CUR_FREQ=0
@@ -866,6 +933,13 @@ EOF
   done
   [ "$first" = "1" ] && [ -d /sys/class/net/rmnet_data0 ] && cj="$(iface_json rmnet_data0)"
 
+  if [ "$w_up" = "1" ]; then
+    primary_link="wifi"
+    [ "$c_htb" -gt 0 ] && cell_standby="$c_htb"
+  elif [ -n "$first_cell" ]; then
+    primary_link="cell"
+  fi
+
   profs="$(_profiles_json)"
   _read_adaptive_fields
   _read_meta_extras
@@ -873,26 +947,28 @@ EOF
   [ "$ap" -gt 0 ] && cdrem="$A_CDREM" || cdrem=0
   audit_read_stats
 
-  printf '{"ver":"%s","mode":"%s","adaptive":"%s","cell_rate":"%s","htb_reason":"%s","cooldown_rem":%s,"watch_pid":%s,"ipmon_pid":%s,"adapt_pid":%s,"adapt_state":"%s","daemons":{"watch_cpu_s":%s,"watch_child_cpu_s":%s,"adapt_cpu_s":%s,"adapt_child_cpu_s":%s},"ssid":"%s","bssid":"%s","band":"%s","freq":%s,"ssid_rate":"%s","wifi_match_scope":"%s","wlan0":%s,"cell":[%s],"profiles":[%s],"last_session":"%s","audit_since":"%s","roam_count":%s,"audit":{"ok":%s,"flat":%s,"revert":%s,"expand":%s,"sessions":%s,"hi":%s}}\n' \
-    "$(json_esc "$VER")" "$m" "$adap" "$cr" "$reason" "$cdrem" "$wp" "$ipm" "$ap" "$(json_esc "$A_STATE_RAW")" \
-    "${wcpu_s:-0.00}" "${wcpu_c:-0.00}" "${acpu_s:-0.00}" "${acpu_c:-0.00}" \
+  printf '{"ver":"%s","mode":"%s","adaptive":"%s","cell_rate":"%s","primary_link":"%s","cell_standby_htb":%s,"htb_reason":"%s","cooldown_rem":%s,"watch_pid":%s,"ipmon_pid":%s,"adapt_pid":%s,"adapt_state":"%s","daemons":{"watch_cpu_s":%s,"watch_child_cpu_s":%s,"watch_up_s":%s,"watch_cpu_pct":%s,"adapt_cpu_s":%s,"adapt_child_cpu_s":%s,"adapt_up_s":%s,"adapt_cpu_pct":%s},"ssid":"%s","bssid":"%s","band":"%s","freq":%s,"ssid_rate":"%s","wifi_match_scope":"%s","wlan0":%s,"cell":[%s],"profiles":[%s],"last_session":"%s","audit_since":"%s","roam_count":%s,"audit":{"ok":%s,"flat":%s,"revert":%s,"expand":%s,"sessions":%s,"hi":%s}}\n' \
+    "$(json_esc "$VER")" "$m" "$adap" "$cr" "$primary_link" "$cell_standby" "$reason" "$cdrem" "$wp" "$ipm" "$ap" "$(json_esc "$A_STATE_RAW")" \
+    "${wcpu_s:-0.00}" "${wcpu_c:-0.00}" "${wup_s:-0}" "${wpct:-0.00}" "${acpu_s:-0.00}" "${acpu_c:-0.00}" "${aup_s:-0}" "${apct:-0.00}" \
     "$(json_esc "$CUR_SSID")" "$(json_esc "$CUR_BSSID")" "$CUR_BAND" "${CUR_FREQ:-0}" "$sr" "$sc" \
     "$wj" "$cj" "$profs" "$(json_esc "$LAST_SESS_VAL")" "$(json_esc "$AUDIT_SINCE_VAL")" "$ROAM_CNT_VAL" \
     "$A_OK" "$A_FLAT" "$A_REV" "$A_EXP" "$A_SESS" "$A_HI"
 }
 
 do_summary() {
-  local m adap cr wp ap sr="" cells first_cell="" d w_up=0 w_htb=0 c_htb=0 tmp_r="" reason="" cdrem=0
-  local wcpu_s="0.00" wcpu_c="0.00" acpu_s="0.00" acpu_c="0.00"
-  local tot_d=0 tot_hi_d=0 tot_lo_d=0 cls_ok="完好" st sb sp sd so cst hb hp hd lb lp ld lq hfqd lfqd
+  local m adap cr wp ap sr="" cells first_cell="" d w_up=0 w_htb=0 c_htb=0 tmp_r="" reason="" cdrem=0 up_now=0
+  local wcpu_s="0.00" wcpu_c="0.00" wup_s=0 wpct="0.00"
+  local acpu_s="0.00" acpu_c="0.00" aup_s=0 apct="0.00"
+  local tot_d=0 tot_hi_d=0 tot_lo_d=0 cls_ok="完好" st sb sp sd so verdict_line=""
   m="$(get_mode)"; adap="$(get_adaptive)"; cr="$(get_cell_rate)"
   wp="$(is_pid_match "$RUN/watch.pid" "watch_link.sh")"; case "$wp" in ''|*[!0-9]*) wp=0 ;; esac
   ap="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"; case "$ap" in ''|*[!0-9]*) ap=0 ;; esac
-  read -r wcpu_s wcpu_c <<EOF
-$(_proc_cpu_stats "$wp")
+  up_now="$(uptime_s)"
+  read -r wcpu_s wcpu_c wup_s wpct <<EOF
+$(_proc_cpu_stats "$wp" "$up_now")
 EOF
-  read -r acpu_s acpu_c <<EOF
-$(_proc_cpu_stats "$ap")
+  read -r acpu_s acpu_c aup_s apct <<EOF
+$(_proc_cpu_stats "$ap" "$up_now")
 EOF
 
   CUR_SSID=""; CUR_BSSID=""; CUR_BAND="unk"; CUR_FREQ=0
@@ -924,14 +1000,9 @@ EOF
     tot_d=$(( tot_d + sd ))
     tmp_r="$(cur_htb_rate "$d")"
     if [ -n "$tmp_r" ] && [ "$tmp_r" -gt 0 ] 2>/dev/null; then
-      cst="$(tc_htb_class_stats "$d")"; read -r hb hp hd lb lp ld <<EOF
-$cst
-EOF
-      lq="$(tc_fq_leaf_drops "$d")"; read -r hfqd lfqd <<EOF
-$lq
-EOF
-      tot_hi_d=$(( tot_hi_d + ${hd:-0} + ${hfqd:-0} ))
-      tot_lo_d=$(( tot_lo_d + ${ld:-0} + ${lfqd:-0} ))
+      _iface_htb_class_io "$d"
+      tot_hi_d=$(( tot_hi_d + HTB_HI_DROP ))
+      tot_lo_d=$(( tot_lo_d + HTB_LO_DROP ))
     fi
   done
 
@@ -945,14 +1016,23 @@ EOF
   reason="$(_compute_htb_reason "$m" "$adap" "$cr" "$w_up" "$w_htb" "$c_htb" "$sr" "$first_cell" "$ap" "$A_NOTE")"
   [ "$ap" -gt 0 ] && cdrem="$A_CDREM" || cdrem=0
 
-  echo "[结论] $(_htb_reason_cn "$reason" "$cdrem") [reason=${reason}]"
-  echo "[功耗] watch: $([ "$wp" -gt 0 ] && echo "PID $wp (${wcpu_s}s/子${wcpu_c}s)" || echo '未运行') | adaptive: $([ "$ap" -gt 0 ] && echo "PID $ap (${acpu_s}s/子${acpu_c}s)" || echo '关闭(0开销)')"
+  verdict_line="$(_htb_reason_cn "$reason" "$cdrem")"
+  if [ "$w_up" = "1" ] && [ "$c_htb" -gt 0 ] && [ "$m" != "observe" ]; then
+    if [ "$w_htb" -gt 0 ]; then
+      verdict_line="主链路 Wi-Fi ${verdict_line} | 蜂窝 ${c_htb}M 同步就绪"
+    else
+      verdict_line="主链路 Wi-Fi ${verdict_line} | 蜂窝 ${c_htb}M 待命"
+    fi
+  fi
+
+  echo "[结论] ${verdict_line} [reason=${reason}]"
+  echo "[功耗] watch: $([ "$wp" -gt 0 ] && echo "PID $wp (${wpct}%/$(_fmt_dur_short "$wup_s"), ${wcpu_s}+${wcpu_c}s)" || echo '未运行') | adaptive: $([ "$ap" -gt 0 ] && echo "PID $ap (${apct}%/$(_fmt_dur_short "$aup_s"), ${acpu_s}+${acpu_c}s)" || echo '关闭(0开销)')"
   echo "[安全] 队列总丢包=${tot_d} (高优=${tot_hi_d} 普通=${tot_lo_d}) | clsact=${cls_ok} | tun0/swlan0/IMS=已避让"
 }
 
 do_report() {
   local m adap cr wp ap sr="" sc="" cells d wr_cur cr_cur st sb sp sd so smb
-  local cst hb hp hd lb lp ld lq hfqd lfqd hi_d lo_d
+  local hi_d lo_d hi_p lo_p
   m="$(get_mode)"; adap="$(get_adaptive)"; cr="$(get_cell_rate)"
   wp="$(is_pid_match "$RUN/watch.pid" "watch_link.sh")"
   ap="$(is_pid_match "$RUN/adaptive.pid" "adaptive.sh")"
@@ -982,18 +1062,12 @@ do_report() {
 $st
 EOF
     smb="$(awk -v b="${sb:-0}" 'BEGIN{printf "%.1f", b/1048576}')"
-    hi_d=0; lo_d=0
+    hi_d=0; lo_d=0; hi_p=0; lo_p=0
     if [ -n "$wr_cur" ] && [ "$wr_cur" -gt 0 ] 2>/dev/null; then
-      cst="$(tc_htb_class_stats wlan0)"; read -r hb hp hd lb lp ld <<EOF
-$cst
-EOF
-      lq="$(tc_fq_leaf_drops wlan0)"; read -r hfqd lfqd <<EOF
-$lq
-EOF
-      hi_d=$(( ${hd:-0} + ${hfqd:-0} ))
-      lo_d=$(( ${ld:-0} + ${lfqd:-0} ))
+      _iface_htb_class_io wlan0
+      hi_p="$HTB_HI_PKT"; lo_p="$HTB_LO_PKT"; hi_d="$HTB_HI_DROP"; lo_d="$HTB_LO_DROP"
     fi
-    echo "  * wlan0: $(qdisc_root_line wlan0) | htb=$([ -n "$wr_cur" ] && echo "${wr_cur}M" || echo 'off') | sent=${smb}MB ov=${so:-0} drop=${sd:-0}(hi=${hi_d} lo=${lo_d}) | clsact=$(clsact_count wlan0)"
+    echo "  * wlan0: $(qdisc_root_line wlan0) | htb=$([ -n "$wr_cur" ] && echo "${wr_cur}M" || echo 'off') | sent=${smb}MB ov=${so:-0} drop=${sd:-0}(hi=${hi_d} lo=${lo_d})$([ -n "$wr_cur" ] && echo " pkt=${hi_p}/${lo_p}") | clsact=$(clsact_count wlan0)"
   fi
   cells="$(detect_cell_ifaces)"
   [ -z "$cells" ] && [ -d /sys/class/net/rmnet_data0 ] && cells="rmnet_data0"
@@ -1003,18 +1077,12 @@ EOF
 $st
 EOF
     smb="$(awk -v b="${sb:-0}" 'BEGIN{printf "%.1f", b/1048576}')"
-    hi_d=0; lo_d=0
+    hi_d=0; lo_d=0; hi_p=0; lo_p=0
     if [ -n "$cr_cur" ] && [ "$cr_cur" -gt 0 ] 2>/dev/null; then
-      cst="$(tc_htb_class_stats "$d")"; read -r hb hp hd lb lp ld <<EOF
-$cst
-EOF
-      lq="$(tc_fq_leaf_drops "$d")"; read -r hfqd lfqd <<EOF
-$lq
-EOF
-      hi_d=$(( ${hd:-0} + ${hfqd:-0} ))
-      lo_d=$(( ${ld:-0} + ${lfqd:-0} ))
+      _iface_htb_class_io "$d"
+      hi_p="$HTB_HI_PKT"; lo_p="$HTB_LO_PKT"; hi_d="$HTB_HI_DROP"; lo_d="$HTB_LO_DROP"
     fi
-    echo "  * $d: $(qdisc_root_line "$d") | htb=$([ -n "$cr_cur" ] && echo "${cr_cur}M" || echo 'off') | sent=${smb}MB ov=${so:-0} drop=${sd:-0}(hi=${hi_d} lo=${lo_d}) | clsact=$(clsact_count "$d")"
+    echo "  * $d: $(qdisc_root_line "$d") | htb=$([ -n "$cr_cur" ] && echo "${cr_cur}M" || echo 'off') | sent=${smb}MB ov=${so:-0} drop=${sd:-0}(hi=${hi_d} lo=${lo_d})$([ -n "$cr_cur" ] && echo " pkt=${hi_p}/${lo_p}") | clsact=$(clsact_count "$d")"
   done
   echo ""
   echo "[3] 优化效果审计 (零额外功耗 · 统计自 ${AUDIT_SINCE_VAL:-启动以来} · AP漫游 ${ROAM_CNT_VAL} 次):"
@@ -1083,7 +1151,7 @@ do_diag() {
   echo "审计统计: sess=${A_SESS} ok=${A_OK} flat=${A_FLAT} expand=${A_EXP} revert=${A_REV} hi_pkt=${A_HI} roam=${ROAM_CNT_VAL} since=${AUDIT_SINCE_VAL:-n/a}"
   echo "最近会话: ${LAST_SESS_VAL:-none}"
   echo "--- 队列状态 ---"
-  local dev rline hr st sb sp sd so smb cst hb hp hd lb lp ld lq hfqd lfqd
+  local dev rline hr st sb sp sd so smb hi_d lo_d hi_p lo_p
   for dev in wlan0 $(detect_cell_ifaces); do
     [ -d "/sys/class/net/$dev" ] || continue
     rline="$(qdisc_root_line "$dev")"
@@ -1092,16 +1160,12 @@ do_diag() {
 $st
 EOF
     smb="$(awk -v b="${sb:-0}" 'BEGIN{printf "%.1f", b/1048576}')"
-    hfqd=0; lfqd=0; hd=0; ld=0
+    hi_d=0; lo_d=0; hi_p=0; lo_p=0
     if [ -n "$hr" ] && [ "$hr" -gt 0 ] 2>/dev/null; then
-      cst="$(tc_htb_class_stats "$dev")"; read -r hb hp hd lb lp ld <<EOF
-$cst
-EOF
-      lq="$(tc_fq_leaf_drops "$dev")"; read -r hfqd lfqd <<EOF
-$lq
-EOF
+      _iface_htb_class_io "$dev"
+      hi_p="$HTB_HI_PKT"; lo_p="$HTB_LO_PKT"; hi_d="$HTB_HI_DROP"; lo_d="$HTB_LO_DROP"
     fi
-    echo "  $dev: ${rline} | htb=${hr:-off} sent=${smb}MB ov=${so:-0} drop=${sd:-0} hi_d=$(( ${hd:-0} + ${hfqd:-0} )) lo_d=$(( ${ld:-0} + ${lfqd:-0} )) clsact=$(clsact_count "$dev")"
+    echo "  $dev: ${rline} | htb=${hr:-off} sent=${smb}MB ov=${so:-0} drop=${sd:-0} hi_d=${hi_d} lo_d=${lo_d}$([ -n "$hr" ] && echo " pkt=${hi_p}/${lo_p}") clsact=$(clsact_count "$dev")"
   done
   echo "--- 最近有效审计 (最多 5 条) ---"
   if [ -s "$AUDITF" ]; then

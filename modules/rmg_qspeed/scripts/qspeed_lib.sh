@@ -21,7 +21,7 @@ _qsp_detect_moddir
 
 _qsp_read_ver() {
   local _line=""
-  QSP_VER="v0.4.0"
+  QSP_VER="v0.4.1"
   if [ -r "$MODDIR/module.prop" ]; then
     while IFS= read -r _line; do
       case "$_line" in
@@ -32,7 +32,7 @@ _qsp_read_ver() {
       esac
     done < "$MODDIR/module.prop" 2>/dev/null
   fi
-  [ -z "$QSP_VER" ] && QSP_VER="v0.4.0"
+  [ -z "$QSP_VER" ] && QSP_VER="v0.4.1"
   export QSP_VER
 }
 _qsp_read_ver
@@ -126,7 +126,10 @@ qsp_alive_pidfile() {
 qsp_matches_script() {
   local pid="$1" script="$2" raw="" a="" b="" n=0 tok=""
   [ -r "/proc/$pid/cmdline" ] || return 1
-  raw=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+  # 严禁直接 tr < /proc/$pid/cmdline：Android toybox tr 遇将死进程 ESRCH(-3) 会死循环占满 99% CPU；
+  # 经 cat 缓冲或读取失败立即返回，杜绝死锁与挂起。
+  raw="$(cat "/proc/$pid/cmdline" 2>/dev/null | tr '\0' '\n')" || return 1
+  [ -n "$raw" ] || return 1
   while IFS= read -r tok; do
     n=$(( n + 1 ))
     if [ "$n" -eq 1 ]; then a="$tok"
@@ -165,15 +168,17 @@ kill_verified() {
   local p="$1" pat="$2" w=0
   [ -n "$p" ] && [ -n "$pat" ] || return 0
   case "$p" in ''|*[!0-9]*) return 0 ;; esac
+  kill -0 "$p" 2>/dev/null || return 0
   _qsp_verify_proc "$p" "$pat" || return 0
   kill "$p" 2>/dev/null
   while [ "$w" -lt 6 ]; do
+    kill -0 "$p" 2>/dev/null || return 0
     [ ! -r "/proc/$p/cmdline" ] && return 0
     _qsp_verify_proc "$p" "$pat" || return 0
     sleep 0.1 2>/dev/null || sleep 1
     w=$(( w + 1 ))
   done
-  _qsp_verify_proc "$p" "$pat" && kill -9 "$p" 2>/dev/null
+  kill -0 "$p" 2>/dev/null && _qsp_verify_proc "$p" "$pat" && kill -9 "$p" 2>/dev/null
   return 0
 }
 
@@ -491,13 +496,22 @@ has_dual_htb() {
   $TC_BIN class show dev "$1" 2>/dev/null | awk '$1=="class" && $2=="htb" && $3=="1:1" {ok=1; exit} END{exit (ok?0:1)}'
 }
 
-# 双类子桶保证带宽切分 + 显式量子（严格钳制 1514..60000 字节防 HTB 越界）
+# 双类子桶保证带宽切分 + 显式量子（rate>=10 时高优约 30%，确保 hi+lo==rate 且 quantum 严控 1514..60000）
 htb_split_rates() {
   local rate="$1"
-  HTB_HI=$(( rate / 4 ))
+  if [ "$rate" -ge 10 ]; then
+    HTB_HI=$(( (rate * 30 + 50) / 100 ))
+  else
+    HTB_HI=$(( rate / 4 ))
+  fi
   [ "$HTB_HI" -lt 2 ] && HTB_HI=2
+  [ "$HTB_HI" -ge "$rate" ] && HTB_HI=$(( rate - 1 ))
+  [ "$HTB_HI" -lt 1 ] && HTB_HI=1
   HTB_LO=$(( rate - HTB_HI ))
-  [ "$HTB_LO" -lt 2 ] && HTB_LO=2
+  if [ "$HTB_LO" -lt 1 ]; then
+    HTB_LO=1
+    [ "$rate" -gt 1 ] && HTB_HI=$(( rate - 1 ))
+  fi
 
   HTB_Q_ROOT=$(( rate * 1000 ))
   [ "$HTB_Q_ROOT" -lt 1514 ] && HTB_Q_ROOT=1514
@@ -565,7 +579,7 @@ apply_htb_fq() {
   root0="$(qdisc_root_line "$d")"
   case "$root0" in
     *"htb 1: root"*)
-      if has_dual_htb "$d"; then
+      if has_dual_htb "$d" && $TC_BIN qdisc show dev "$d" 2>/dev/null | grep -q 'parent 1:10.*flow_limit 300p'; then
         cur_r="$(cur_htb_rate "$d")"
         [ "$cur_r" = "$rate" ] && return 0
         # 无断流动态调速：扩容先父后子，缩容先子后父，同步更新显式 quantum
@@ -600,7 +614,7 @@ apply_htb_fq() {
     && $TC_BIN class add dev "$d" parent 1: classid 1:1 htb rate "${rate}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" quantum "$HTB_Q_ROOT" 2>/dev/null \
     && $TC_BIN class add dev "$d" parent 1:1 classid 1:10 htb rate "${HTB_HI}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" quantum "$HTB_Q_HI" prio 1 2>/dev/null \
     && $TC_BIN class add dev "$d" parent 1:1 classid 1:20 htb rate "${HTB_LO}mbit" ceil "${rate}mbit" burst "$HTB_BURST" cburst "$HTB_BURST" quantum "$HTB_Q_LO" prio 2 2>/dev/null \
-    && $TC_BIN qdisc add dev "$d" parent 1:10 fq 2>/dev/null \
+    && ( $TC_BIN qdisc add dev "$d" parent 1:10 fq flow_limit 300 2>/dev/null || $TC_BIN qdisc add dev "$d" parent 1:10 fq 2>/dev/null ) \
     && $TC_BIN qdisc add dev "$d" parent 1:20 fq 2>/dev/null; then
     U32_FAIL=0
     _apply_u32_filters "$d"
@@ -620,10 +634,16 @@ apply_htb_fq() {
 
 restore_iface() {
   local d="$1" cls0=0 cls1=0 root0="" st="" sb=0 sp=0 sd=0 so=0 cst="" hb=0 hp=0 hd=0 lb=0 lp=0 ld=0 fqd="" fhd=0 fld=0 hd_all=0 ld_all=0 sf="" ss0=0 sr0=0 ssrc="" dur=0 mb="0.0" verdict="" sess_summary="" ts_now=""
-  [ -d "/sys/class/net/$d/queues" ] || return 0
+  if [ ! -d "/sys/class/net/$d/queues" ]; then
+    rm -f "$RUN/htb_sess_${d}" 2>/dev/null
+    return 0
+  fi
   root0="$(qdisc_root_line "$d")"
-  [ -z "$root0" ] && return 0
-  case "$root0" in *"mq 0: root"*|*"noqueue"*) return 0 ;; esac
+  if [ -z "$root0" ]; then
+    rm -f "$RUN/htb_sess_${d}" 2>/dev/null
+    return 0
+  fi
+  case "$root0" in *"mq 0: root"*|*"noqueue"*) rm -f "$RUN/htb_sess_${d}" 2>/dev/null; return 0 ;; esac
 
   # 在删除 root qdisc 前抓取一次顶层 + 双类子桶 + 叶子 fq 累计统计，零额外功耗审计实际介入程度
   case "$root0" in
@@ -640,8 +660,11 @@ EOF
       read -r fhd fld <<EOF
 $fqd
 EOF
-      hd_all=$(( ${hd:-0} + ${fhd:-0} ))
-      ld_all=$(( ${ld:-0} + ${fld:-0} ))
+      # Linux 5.15 sch_htb 已将叶 fq 入队丢包同步累加进父类 dropped，取 max 消除 2x 虚报且保留异步丢包归因
+      hd_all="${hd:-0}"
+      [ "${fhd:-0}" -gt "$hd_all" ] && hd_all="${fhd:-0}"
+      ld_all="${ld:-0}"
+      [ "${fld:-0}" -gt "$ld_all" ] && ld_all="${fld:-0}"
       sf="$RUN/htb_sess_${d}"
       if [ -r "$sf" ]; then
         read -r ss0 sr0 ssrc < "$sf" 2>/dev/null

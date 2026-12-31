@@ -45,7 +45,7 @@ details.card summary::-webkit-details-marker{display:none}
 </style>
 </head>
 <body>
-<div class="hdr"><h1>RMG FlowPacer · HTB双类+FQ</h1><span class="ver" id="ui_ver">v0.4.0</span></div>
+<div class="hdr"><h1>RMG FlowPacer · HTB双类+FQ</h1><span class="ver" id="ui_ver">v0.4.1</span></div>
 
 <div class="card">
   <div class="card-hdr"><h2>实时运行状态</h2><span id="d_tags"></span></div>
@@ -61,7 +61,7 @@ details.card summary::-webkit-details-marker{display:none}
 </div>
 
 <div class="card">
-  <div class="card-hdr"><h2>蜂窝 HTB+FQ 档位</h2><button id="b_ccal" class="btn-fix btn-sm" onclick="cal('cell')">3s测速存85%</button></div>
+  <div class="card-hdr"><h2>蜂窝 HTB+FQ 档位 <span id="cell_lock_badge"></span></h2><button id="b_ccal" class="btn-fix btn-sm" onclick="cal('cell')">4s测速存85%</button></div>
   <div class="grid4">
     <button id="cr_off" onclick="setCell('off')">原生</button>
     <button id="cr_20" onclick="setCell('20')">20M</button>
@@ -195,35 +195,80 @@ function renderProfiles(ps){
   }
   box.innerHTML=html;
 }
+function fmtPkts(n){
+  n=Number(n)||0;
+  if(n>=1e6)return (n/1e6).toFixed(2)+'M';
+  if(n>=1e3)return (n/1e3).toFixed(1)+'k';
+  return String(n);
+}
+function fmtDur(sec){
+  sec=Number(sec)||0;
+  if(sec>=3600)return Math.floor(sec/3600)+'h';
+  if(sec>=60)return Math.floor(sec/60)+'m';
+  return sec+'s';
+}
+var SRC_MAP={adaptive:'自适应',wifi_profile:'Wi-Fi档案',cell_preset:'蜂窝预设'};
+function fmtLastSess(raw){
+  if(!raw)return badge('暂无有效会话','b-mut');
+  var m=raw.match(/^\[([^\]]+)\]\s+SESS_END\s+(\S+)\s+dur=(\S+)\s+rate=(\S+)\s+src=(\S+)\s+sent=(\S+)\s+pkt=\S+\s+hi=([^\s]+)\s+lo=([^\s]+)\s+ov=\S+\s+drop=(\d+)\s+=>\s+(.+)$/);
+  if(!m)return badge(raw,'b-mut b-wrap');
+  var ts=m[1].replace(/:\d\d$/,''),dev=m[2],dur=m[3],rate=m[4],src=SRC_MAP[m[5]]||m[5],sent=m[6],drop=parseInt(m[9],10)||0,verdict=m[10];
+  var txt=ts+' '+dev+' · '+rate+'('+src+') · '+dur+' · '+sent+' · 丢'+drop+' · '+verdict;
+  return badge(txt,drop>0?'b-warn b-wrap':'b-ok b-wrap');
+}
 function render(s){
   cur=s;
-  $('ui_ver').textContent=s.ver||'v0.4.0';
+  $('ui_ver').textContent=s.ver||'v0.4.1';
   var dm=s.daemons||{};
   var tags='';
-  tags+=s.watch_pid>0?badge('感知:'+s.watch_pid+' ('+(dm.watch_cpu_s||0)+'s)','b-ok'):badge('感知关','b-mut');
-  tags+=' '+(s.adapt_pid>0?badge('自适:'+s.adapt_pid+' ('+(dm.adapt_cpu_s||0)+'+'+(dm.adapt_child_cpu_s||0)+'s)','b-info'):badge('自适关','b-mut'));
+  if(s.watch_pid>0){
+    var winfo=(dm.watch_up_s>0)?((Number(dm.watch_cpu_pct)||0).toFixed(2)+'% · '+fmtDur(dm.watch_up_s)):((dm.watch_cpu_s||0)+'s');
+    tags+=badge('感知:'+s.watch_pid+' ('+winfo+')','b-ok');
+  }else{
+    tags+=badge('感知关','b-mut');
+  }
+  if(s.adapt_pid>0){
+    var ainfo=(dm.adapt_up_s>0)?((Number(dm.adapt_cpu_pct)||0).toFixed(2)+'% · '+fmtDur(dm.adapt_up_s)):((dm.adapt_cpu_s||0)+'+'+(dm.adapt_child_cpu_s||0)+'s');
+    tags+=' '+badge('自适:'+s.adapt_pid+' ('+ainfo+')','b-info');
+  }else{
+    tags+=' '+badge('自适关','b-mut');
+  }
   $('d_tags').innerHTML=tags;
 
   var rinfo=REASON_MAP[s.htb_reason]||[s.htb_reason||'原生队列','b-mut'];
-  var rtxt=rinfo[0]+(s.cooldown_rem>0?(' · 冷却剩 '+s.cooldown_rem+'s'):'');
-  $('m_reason').innerHTML=badge(rtxt,rinfo[1]);
+  var rpre=(s.primary_link==='wifi'&&s.mode!=='observe')?'主链路Wi-Fi · ':'';
+  var rtxt=rpre+rinfo[0]+(s.cooldown_rem>0?(' · 冷却剩 '+s.cooldown_rem+'s'):'');
+  var rhtml=badge(rtxt,rinfo[1]);
+  if(s.cell_standby_htb>0&&s.mode!=='observe'){
+    rhtml+=' '+badge('蜂窝 '+s.cell_standby_htb+'M 待命','b-mut');
+  }
+  $('m_reason').innerHTML=rhtml;
 
   $('m_mode').innerHTML=s.mode==='auto'?badge('运行 (auto)','b-ok'):badge('观测 (observe)','b-warn');
   $('m_adap').innerHTML=s.adaptive==='on'?badge('已开 '+fmtAdapt(s.adapt_state,s.cooldown_rem),'b-info'):badge('默认关闭','b-mut');
   $('m_wlan').innerHTML=fmtIf(s.wlan0);
 
-  var ch='',hiDrop=0,loDrop=0,anyHtb=false;
-  if(s.wlan0&&s.wlan0.htb>0){anyHtb=true;hiDrop+=(s.wlan0.hi_drop||0);loDrop+=(s.wlan0.lo_drop||0);}
+  var ch='',hiDrop=0,loDrop=0,hiPkt=0,loPkt=0,anyHtb=false;
+  if(s.wlan0&&s.wlan0.htb>0){
+    anyHtb=true;hiDrop+=(s.wlan0.hi_drop||0);loDrop+=(s.wlan0.lo_drop||0);
+    hiPkt+=(s.wlan0.hi_pkt||0);loPkt+=(s.wlan0.lo_pkt||0);
+  }
   if(s.cell&&s.cell.length){
     for(var i=0;i<s.cell.length;i++){
       ch+=(i?' ':'')+fmtIf(s.cell[i]);
-      if(s.cell[i].htb>0){anyHtb=true;hiDrop+=(s.cell[i].hi_drop||0);loDrop+=(s.cell[i].lo_drop||0);}
+      if(s.cell[i].htb>0){
+        anyHtb=true;hiDrop+=(s.cell[i].hi_drop||0);loDrop+=(s.cell[i].lo_drop||0);
+        hiPkt+=(s.cell[i].hi_pkt||0);loPkt+=(s.cell[i].lo_pkt||0);
+      }
     }
   }else ch=badge('待机','b-mut');
   $('m_cell').innerHTML=ch;
 
   if(anyHtb){
-    $('m_vip').innerHTML=badge('高优丢包:'+hiDrop+' 普通丢包:'+loDrop,hiDrop>0?'b-warn':'b-ok');
+    var totPkt=hiPkt+loPkt;
+    var hiPct=totPkt>0?Math.round(hiPkt*100/totPkt):0;
+    $('m_vip').innerHTML=badge('高优:'+fmtPkts(hiPkt)+'包('+hiPct+'% · 丢'+hiDrop+')',hiDrop>0?'b-warn':'b-ok')
+      +' '+badge('普通:'+fmtPkts(loPkt)+'包(丢'+loDrop+')','b-mut');
   }else{
     $('m_vip').innerHTML=badge('未挂载 (原生队列)','b-mut');
   }
@@ -236,7 +281,7 @@ function render(s){
     $('m_wifi').innerHTML=badge('未连接','b-mut');
   }
 
-  $('m_last').innerHTML=s.last_session?badge(s.last_session,'b-mut b-wrap'):badge('暂无有效会话','b-mut');
+  $('m_last').innerHTML=fmtLastSess(s.last_session);
 
   var a=s.audit||{};
   var as='会话:'+(a.sessions||0)+' 生效:'+(a.ok||0)+' 持平:'+(a.flat||0)+' 扩容:'+(a.expand||0)+' 回退:'+(a.revert||0)+' 高优:'+(a.hi||0);
@@ -245,6 +290,8 @@ function render(s){
 
   var cr=s.cell_rate||'off';
   ['off','20','45','80'].forEach(function(k){$('cr_'+k).className=(cr===k?'sel':'');});
+  var cb=$('cell_lock_badge');
+  if(cb)cb.innerHTML=(cr!=='off')?badge('已锁 '+cr+'M','b-info'):badge('原生','b-mut');
 
   $('b_adap').textContent=s.adaptive==='on'?'关闭自适应 (当前开)':'开启自适应 (当前关)';
   $('b_mode').textContent=s.mode==='auto'?'切至观测模式':'切至运行模式';
@@ -300,7 +347,7 @@ function delProfileByIdx(idx){
 }
 function cal(k){
   if(busy)return;
-  log('正在对 '+k+' 进行 3-4 秒测速并锁定 85%…');
+  log('正在对 '+k+' 进行 4 秒测速并锁定 85%…');
   runAct('calibrate '+k,'测速完成',30000);
 }
 function setLogMode(m){
